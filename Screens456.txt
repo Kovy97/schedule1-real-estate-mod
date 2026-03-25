@@ -1,0 +1,1711 @@
+// ═══════════════════════════════════════════════════════════════
+//  SCREEN 4: PROPERTY DETAIL
+//  Paste into RealEstateApp.cs (replace existing BuildPropertyDetail region)
+// ═══════════════════════════════════════════════════════════════
+
+private void BuildPropertyDetail(InvestmentManager mgr, PropertyData prop)
+{
+    Melon<RealEstateModMain>.Logger.Msg($"[TRM-UI] BuildPropertyDetail: {prop.Name} (HasApts={prop.HasApartments}, Owned={prop.IsOwned})");
+
+    try
+    {
+        var root = MkPanel("DetailRoot", _container.transform, Theme.Bg1);
+        UI.StretchFull(root);
+
+        // Back navigation
+        Action onBack = _showingMyProperties
+            ? (Action)(() => ShowMyProperties())
+            : () => ShowPropertyList(_selectedRegion);
+
+        GradientHeader.CreateBackHeader(root.transform, TruncateName(prop.Name, 18), onBack, 0.10f);
+
+        // Content area below header
+        var contentArea = MkPanel("DetailContent", root.transform, Color.clear);
+        AnchorTo(contentArea, 0f, 0f, 1f, 0.90f);
+
+        if (prop.HasApartments && prop.IsOwned)
+        {
+            // ── Manual tab bar: Info / Apartments ──
+            var tabRow = MkSized(contentArea.transform, Theme.Bg2, 34f, "TabBar");
+            var tabHlg = tabRow.AddComponent<HorizontalLayoutGroup>();
+            tabHlg.spacing = 2f;
+            tabHlg.childControlWidth = true;
+            tabHlg.childControlHeight = true;
+            tabHlg.childForceExpandWidth = true;
+            tabHlg.childForceExpandHeight = true;
+
+            // Info tab
+            var infoTab = MkPanel("TabInfo", tabRow.transform, _propertyDetailTab == 0 ? Theme.Bg0 : Theme.Bg3);
+            MakeText("InfoLbl", "Info", infoTab, 13, _propertyDetailTab == 0 ? FontStyle.Bold : FontStyle.Normal,
+                TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            var infoBtn = infoTab.AddComponent<Button>();
+            ((UnityEvent)infoBtn.onClick).AddListener((UnityAction)(() =>
+            {
+                Sound.Click();
+                _propertyDetailTab = 0;
+                _selectedApartment = null;
+                RebuildUI();
+            }));
+
+            // Apartments tab
+            var aptTab = MkPanel("TabApt", tabRow.transform, _propertyDetailTab == 1 ? Theme.Bg0 : Theme.Bg3);
+            MakeText("AptLbl", "Apartments", aptTab, 13, _propertyDetailTab == 1 ? FontStyle.Bold : FontStyle.Normal,
+                TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            var aptBtn = aptTab.AddComponent<Button>();
+            ((UnityEvent)aptBtn.onClick).AddListener((UnityAction)(() =>
+            {
+                Sound.Click();
+                _propertyDetailTab = 1;
+                _selectedApartment = null;
+                RebuildUI();
+            }));
+
+            // Tab content area
+            var tabContent = MkPanel("TabContent", contentArea.transform, Color.clear);
+            AnchorTo(tabContent, 0f, 0f, 1f, 0.93f);
+
+            if (_propertyDetailTab == 0)
+                BuildPropertyInfoTab(tabContent.transform, mgr, prop);
+            else
+                BuildApartmentsTab(tabContent.transform, mgr, prop);
+        }
+        else
+        {
+            // Standard property (no apartment tabs)
+            BuildPropertyInfoTab(contentArea.transform, mgr, prop);
+        }
+
+        PageTransition.FadeIn(root);
+    }
+    catch (Exception ex)
+    {
+        Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] BuildPropertyDetail error: {ex}");
+    }
+}
+
+private void BuildPropertyInfoTab(Transform parent, InvestmentManager mgr, PropertyData prop)
+{
+    var scroll = MakeScroll(parent, 0f, 0f, 1f, 1f, 6f);
+
+    // ── Type & Region card ──
+    var headerCard = MkSized(scroll, Theme.Bg2, 50f, "TypeRegionCard");
+    Effects.ApplyRounded(headerCard, Theme.Bg2, Theme.RadiusSM);
+    Effects.AddShadow(headerCard, Theme.ShadowColor, 2f, -2f);
+
+    // Left accent bar
+    var accentBar = MkPanel("Accent", headerCard.transform, TypeColor(prop.Type));
+    AnchorTo(accentBar, 0f, 0f, 0.02f, 1f);
+
+    MakeText("TypeLbl", prop.TypeLabel, headerCard, 15, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.06f, 0.5f, 0.55f, 0.95f, 4f);
+    MakeText("RegionLbl", prop.RegionLabel, headerCard, 12, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0.06f, 0.05f, 0.55f, 0.5f, 4f);
+
+    if (prop.IsOwned)
+    {
+        string upgLabel = prop.UpgradeLevel > 0 ? $"Lv {prop.UpgradeLevel}/3" : "No Upgrades";
+        Color upgColor = prop.UpgradeLevel switch { 3 => Theme.Gold, 2 => Theme.Primary, 1 => Theme.Info, _ => Theme.TextMuted };
+        var upgBadge = UI.Badge(headerCard.transform, upgLabel, upgColor, fontSize: 10);
+        var ubRt = upgBadge.GetComponent<RectTransform>();
+        if (ubRt != null) { ubRt.anchorMin = new Vector2(0.60f, 0.55f); ubRt.anchorMax = new Vector2(0.95f, 0.90f); ubRt.offsetMin = Vector2.zero; ubRt.offsetMax = Vector2.zero; }
+    }
+
+    // ── Market Value ──
+    MkSized(scroll, Color.clear, 4f, "Sp1");
+    var valHeader = MkSized(scroll, Theme.Bg0, 24f, "ValHeader");
+    MakeText("ValHdr", "MARKET VALUE", valHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+    var valCard = Glass.Card(scroll, 60f, "ValueCard");
+
+    if (prop.IsOwned)
+    {
+        float pnl = prop.CurrentValue - prop.PurchasePrice;
+        float pnlPct = prop.PurchasePrice > 0 ? (pnl / prop.PurchasePrice) * 100f : 0f;
+        string pnlSign = pnl >= 0 ? "+" : "";
+        Color pnlColor = pnl >= 0 ? Theme.Success : Theme.Danger;
+
+        MakeText("CurVal", FormatMoney(prop.CurrentValue), valCard, 20, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.4f, 0.55f, 0.95f, 4f);
+        var pnlText = MakeText("PnL", $"{pnlSign}{FormatMoney(pnl)} ({pnlSign}{pnlPct:N1}%)", valCard, 12, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.55f, 0.45f, 4f);
+        ((Component)pnlText).GetComponent<Text>().color = pnlColor;
+        MakeText("PurchPrice", $"Purchased: {FormatMoney(prop.PurchasePrice)}", valCard, 10, FontStyle.Italic,
+            TextAnchor.MiddleRight, 0.55f, 0.05f, 0.96f, 0.45f, 0f, 4f);
+    }
+    else
+    {
+        MakeText("Price", FormatMoney(prop.PurchasePrice), valCard, 20, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.3f, 0.60f, 0.85f, 4f);
+        MakeText("PriceLbl", "Purchase Price", valCard, 10, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.60f, 0.35f, 4f);
+
+        if (!prop.HasApartments)
+        {
+            var incText = MakeText("ExpInc", $"+{FormatMoney(prop.DailyIncome)}/day", valCard, 15, FontStyle.Bold,
+                TextAnchor.MiddleRight, 0.55f, 0.3f, 0.96f, 0.85f, 0f, 4f);
+            ((Component)incText).GetComponent<Text>().color = Theme.Success;
+        }
+        else
+        {
+            var aptText = MakeText("AptCount", $"{prop.ApartmentCount} apartments", valCard, 15, FontStyle.Bold,
+                TextAnchor.MiddleRight, 0.55f, 0.3f, 0.96f, 0.85f, 0f, 4f);
+            ((Component)aptText).GetComponent<Text>().color = Theme.Info;
+        }
+    }
+
+    // ── Condition (owned, non-apartment) ──
+    if (prop.IsOwned && !prop.HasApartments)
+    {
+        MkSized(scroll, Color.clear, 4f, "Sp2");
+        var condHeader = MkSized(scroll, Theme.Bg0, 24f, "CondHeader");
+        MakeText("CondHdr", "CONDITION", condHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+        var condCard = MkSized(scroll, Theme.Bg2, 55f, "CondCard");
+        Effects.ApplyRounded(condCard, Theme.Bg2, Theme.RadiusSM);
+
+        var condTxt = MakeText("CondPct", $"{prop.Condition:N0}%", condCard, 18, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.45f, 0.30f, 0.95f, 4f);
+        ((Component)condTxt).GetComponent<Text>().color = ConditionColor(prop.Condition);
+
+        MakeText("CondLbl", ConditionLabel(prop.Condition), condCard, 12, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.30f, 0.45f, 0.65f, 0.95f);
+
+        var condBar = MakeProgressBar(condCard.transform, prop.Condition / 100f, ConditionColor(prop.Condition), 10f);
+        var cbRt = condBar.GetComponent<RectTransform>();
+        if (cbRt != null) { cbRt.anchorMin = new Vector2(0.04f, 0.10f); cbRt.anchorMax = new Vector2(0.96f, 0.38f); cbRt.offsetMin = Vector2.zero; cbRt.offsetMax = Vector2.zero; }
+    }
+
+    // ── Daily Income detail (owned, non-apartment) ──
+    if (prop.IsOwned && !prop.HasApartments)
+    {
+        MkSized(scroll, Color.clear, 4f, "Sp3");
+        var incHeader = MkSized(scroll, Theme.Bg0, 24f, "IncHeader");
+        MakeText("IncHdr", "DAILY INCOME", incHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+        var incCard = MkSized(scroll, Theme.Bg2, 42f, "IncCard");
+        Effects.ApplyRounded(incCard, Theme.Bg2, Theme.RadiusSM);
+        MakeText("BaseInc", $"Base: {FormatMoney(prop.DailyIncome)}", incCard, 12, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.04f, 0.1f, 0.50f, 0.9f, 4f);
+        var effText = MakeText("EffInc", $"Effective: {FormatMoney(prop.EffectiveDailyIncome)}", incCard, 12, FontStyle.Bold,
+            TextAnchor.MiddleRight, 0.50f, 0.1f, 0.96f, 0.9f, 0f, 4f);
+        ((Component)effText).GetComponent<Text>().color = Theme.Success;
+    }
+
+    // ── Sparkline (value history, owned only) ──
+    if (prop.IsOwned)
+    {
+        try
+        {
+            if (mgr.ValueHistories != null && mgr.ValueHistories.TryGetValue(prop.Id, out var history) && history.HasData)
+            {
+                MkSized(scroll, Color.clear, 4f, "Sp4");
+                var sparkHeader = MkSized(scroll, Theme.Bg0, 24f, "SparkHeader");
+                MakeText("SparkHdr", "VALUE TREND", sparkHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+                var sparkCard = MkSized(scroll, Theme.Bg2, 55f, "SparkCard");
+                Effects.ApplyRounded(sparkCard, Theme.Bg2, Theme.RadiusSM);
+                var sparkData = history.GetAll();
+                Color sparkColor = history.Trend >= 0 ? Theme.Success : Theme.Danger;
+                Sparkline.Create(sparkCard.transform, sparkData, 300f, 40f,
+                    lineColor: sparkColor, fillColor: Theme.Alpha(sparkColor, 0.15f));
+            }
+        }
+        catch (Exception ex)
+        {
+            Melon<RealEstateModMain>.Logger.Warning($"[TRM-UI] Sparkline error: {ex.Message}");
+        }
+    }
+
+    // ── Action Buttons ──
+    MkSized(scroll, Color.clear, 8f, "Sp5");
+    MkSized(scroll, Theme.Bg4, 2f, "Divider");
+    MkSized(scroll, Color.clear, 4f, "Sp6");
+
+    if (prop.IsOwned)
+    {
+        // Repair button (non-apartment, condition < 95)
+        if (!prop.HasApartments && prop.Condition < 95f)
+        {
+            float repairPoints = 100f - prop.Condition;
+            float repairCost = repairPoints * prop.RepairCostPerPoint;
+            repairCost = (float)(Math.Round(repairCost / 50) * 50);
+            if (repairCost < 50) repairCost = 50;
+            bool canRepair = _cachedBalance >= repairCost;
+
+            if (canRepair)
+            {
+                MakeButton(scroll, $"Repair to 100% — {FormatMoney(repairCost)}", Theme.Primary, 38f, () =>
+                {
+                    if (mgr.TryRepair(prop))
+                    {
+                        Sound.Success();
+                        Toast.Success($"{prop.Name} fully repaired!");
+                        RebuildUI();
+                    }
+                    else { Sound.Error(); Toast.Error("Repair failed!"); }
+                });
+            }
+            else
+            {
+                var noRepairRow = MkSized(scroll, Theme.Bg2, 30f, "NoRepair");
+                MakeText("NoRepairLbl", $"Repair costs {FormatMoney(repairCost)} — insufficient funds", noRepairRow,
+                    12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            }
+            MkSized(scroll, Color.clear, 2f, "Sp7");
+        }
+
+        // Upgrade button
+        if (prop.UpgradeLevel < 3)
+        {
+            float upgCost = prop.UpgradeCost;
+            bool canUpgrade = _cachedBalance >= upgCost;
+            string[] upgradeNames = { "Basic Renovation", "Modern Remodel", "Premium Overhaul" };
+            string nextUpgrade = upgradeNames[prop.UpgradeLevel];
+
+            if (canUpgrade)
+            {
+                MakeButton(scroll, $"Upgrade: {nextUpgrade} — {FormatMoney(upgCost)}", Theme.Primary, 38f, () =>
+                {
+                    if (mgr.TryUpgrade(prop))
+                    {
+                        Sound.Success();
+                        Toast.Success($"{prop.Name} upgraded!");
+                        RebuildUI();
+                    }
+                    else { Sound.Error(); Toast.Error("Upgrade failed!"); }
+                });
+            }
+            else
+            {
+                var noUpgRow = MkSized(scroll, Theme.Bg2, 30f, "NoUpg");
+                MakeText("NoUpgLbl", $"Upgrade: {FormatMoney(upgCost)} — insufficient funds", noUpgRow,
+                    12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            }
+            MkSized(scroll, Color.clear, 2f, "Sp8");
+        }
+        else
+        {
+            var maxUpg = MkSized(scroll, Theme.Alpha(Theme.Gold, 0.15f), 28f, "MaxUpg");
+            MakeText("MaxUpgLbl", "MAX UPGRADE (Level 3)", maxUpg, 12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            MkSized(scroll, Color.clear, 2f, "Sp8b");
+        }
+
+        // Sell button (2-click confirm)
+        MkSized(scroll, Color.clear, 4f, "Sp9");
+        float sellPrice = prop.CurrentValue * 0.95f;
+        sellPrice = (float)(Math.Round(sellPrice / 50) * 50);
+        if (sellPrice < 50) sellPrice = 50;
+
+        if (_confirmSell)
+        {
+            MakeButton(scroll, $"CONFIRM SELL for {FormatMoney(sellPrice)}?", Theme.Danger, 38f, () =>
+            {
+                if (mgr.TrySell(prop))
+                {
+                    Sound.CashRegister();
+                    Toast.Success($"Sold {prop.Name} for {FormatMoney(sellPrice)}!");
+                    _confirmSell = false;
+                    if (_showingMyProperties) ShowMyProperties();
+                    else ShowPropertyList(_selectedRegion);
+                }
+                else
+                {
+                    Sound.Error();
+                    Toast.Error("Sale failed!");
+                    _confirmSell = false;
+                    RebuildUI();
+                }
+            });
+            MkSized(scroll, Color.clear, 2f, "SpSell");
+            MakeButton(scroll, "Cancel", Theme.Alpha(Theme.Bg3, 0.5f), 30f, () =>
+            {
+                _confirmSell = false;
+                RebuildUI();
+            });
+        }
+        else
+        {
+            MakeButton(scroll, $"Sell — {FormatMoney(sellPrice)} (5% fee)", Theme.Danger, 38f, () =>
+            {
+                _confirmSell = true;
+                RebuildUI();
+            });
+        }
+    }
+    else
+    {
+        // Buy button
+        bool canAfford = _cachedBalance >= prop.PurchasePrice;
+        if (canAfford)
+        {
+            MakeButton(scroll, $"Purchase — {FormatMoney(prop.PurchasePrice)}", Theme.Success, 40f, () =>
+            {
+                Melon<RealEstateModMain>.Logger.Msg($"[TRM-UI] Purchasing {prop.Name}");
+                if (mgr.TryPurchase(prop))
+                {
+                    Sound.CashRegister();
+                    Toast.Success($"Purchased {prop.Name}!");
+                    RebuildUI();
+                }
+                else { Sound.Error(); Toast.Error("Purchase failed!"); }
+            });
+        }
+        else
+        {
+            var noFunds = MkSized(scroll, Theme.Alpha(Theme.Danger, 0.2f), 40f, "NoFunds");
+            Effects.ApplyRounded(noFunds, Theme.Alpha(Theme.Danger, 0.2f), Theme.RadiusSM);
+            var nfText = MakeText("NoFundsLbl", $"Need {FormatMoney(prop.PurchasePrice)} (have {FormatMoney(_cachedBalance)})",
+                noFunds, 12, FontStyle.Bold, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            ((Component)nfText).GetComponent<Text>().color = Theme.Danger;
+        }
+    }
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+}
+
+private void BuildApartmentsTab(Transform parent, InvestmentManager mgr, PropertyData prop)
+{
+    Melon<RealEstateModMain>.Logger.Msg($"[TRM-UI] BuildApartmentsTab for {prop.Name}");
+
+    var scroll = MakeScroll(parent, 0f, 0f, 1f, 1f, 6f);
+
+    List<ApartmentData> apartments = null;
+    try { apartments = TenantMgr?.GetApartments(prop.Id); }
+    catch (Exception ex) { Melon<RealEstateModMain>.Logger.Warning($"[TRM-UI] GetApartments error: {ex.Message}"); }
+
+    if (apartments == null || apartments.Count == 0)
+    {
+        var noData = MkSized(scroll, Theme.Bg2, 40f, "NoApts");
+        MakeText("NoAptsLbl", "No apartment data available.", noData, 12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        return;
+    }
+
+    // ── Summary row ──
+    int occupied = apartments.Count(a => a.IsOccupied);
+    int vacant = apartments.Count(a => a.IsVacant);
+    float totalRent = apartments.Where(a => a.IsOccupied).Sum(a => a.EffectiveRent);
+
+    var summaryCard = Glass.Card(scroll, 50f, "AptSummary");
+    MakeText("OccLbl", $"{occupied}/{apartments.Count} occupied", summaryCard, 15, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.04f, 0.1f, 0.50f, 0.9f, 4f);
+    var rentText = MakeText("RentLbl", $"+{FormatMoney(totalRent)}/d rent", summaryCard, 15, FontStyle.Bold,
+        TextAnchor.MiddleRight, 0.50f, 0.1f, 0.96f, 0.9f, 0f, 4f);
+    ((Component)rentText).GetComponent<Text>().color = Theme.Success;
+
+    MkSized(scroll, Theme.Divider, 1f, "Div");
+
+    // ── Per-apartment cards ──
+    foreach (var apt in apartments.OrderBy(a => a.UnitNumber))
+    {
+        if (_selectedApartment != null && _selectedApartment.Id == apt.Id)
+            BuildApartmentDetailInline(scroll, mgr, apt);
+        else
+            BuildApartmentCard(scroll, apt);
+    }
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+}
+
+private void BuildApartmentCard(Transform scroll, ApartmentData apt)
+{
+    float cardH = apt.IsOccupied ? 68f : 55f;
+    var card = MkSized(scroll, Theme.Bg2, cardH, $"Apt_{apt.UnitNumber}");
+    Effects.ApplyRounded(card, Theme.Bg2, Theme.RadiusSM);
+    Effects.AddShadow(card, Theme.ShadowColor, 2f, -2f);
+
+    // Unit number
+    MakeText("UnitLbl", $"Unit #{apt.UnitNumber}", card, 15, FontStyle.Bold,
+        TextAnchor.UpperLeft, 0.04f, 0.6f, 0.40f, 0.95f, 4f);
+
+    // Condition bar
+    var condBar = MakeProgressBar(card.transform, apt.Condition / 100f, ConditionColor(apt.Condition), 6f);
+    var cbRt = condBar.GetComponent<RectTransform>();
+    if (cbRt != null) { cbRt.anchorMin = new Vector2(0.04f, 0.42f); cbRt.anchorMax = new Vector2(0.55f, 0.55f); cbRt.offsetMin = Vector2.zero; cbRt.offsetMax = Vector2.zero; }
+
+    if (apt.IsOccupied && apt.Tenant != null)
+    {
+        // Tenant name
+        MakeText("TenName", TruncateName(apt.Tenant.NpcFullName, 16), card, 12, FontStyle.Normal,
+            TextAnchor.UpperRight, 0.50f, 0.6f, 0.96f, 0.95f, 0f, 4f);
+
+        // Happiness bar
+        float happyNorm = apt.HappinessComputed / 100f;
+        var happyBar = MakeProgressBar(card.transform, happyNorm, HappinessColor(apt.HappinessComputed), 5f);
+        var hbRt = happyBar.GetComponent<RectTransform>();
+        if (hbRt != null) { hbRt.anchorMin = new Vector2(0.60f, 0.42f); hbRt.anchorMax = new Vector2(0.96f, 0.52f); hbRt.offsetMin = Vector2.zero; hbRt.offsetMax = Vector2.zero; }
+
+        // Rent
+        var rTxt = MakeText("Rent", $"{FormatMoney(apt.EffectiveRent)}/d", card, 10, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.40f, 0.35f, 4f);
+        ((Component)rTxt).GetComponent<Text>().color = Theme.Success;
+
+        // Warning badge
+        if (apt.Tenant.WarningDaysRemaining > 0)
+        {
+            var wBadge = UI.Badge(card.transform, $"WARN {apt.Tenant.WarningDaysRemaining}d", Theme.Danger, fontSize: 8);
+            var wbRt = wBadge.GetComponent<RectTransform>();
+            if (wbRt != null) { wbRt.anchorMin = new Vector2(0.60f, 0.05f); wbRt.anchorMax = new Vector2(0.96f, 0.25f); wbRt.offsetMin = Vector2.zero; wbRt.offsetMax = Vector2.zero; }
+        }
+    }
+    else
+    {
+        // VACANT badge
+        var vacBadge = UI.Badge(card.transform, "VACANT", Theme.Alpha(Theme.Warning, 0.4f), fontSize: 10);
+        var vbRt = vacBadge.GetComponent<RectTransform>();
+        if (vbRt != null) { vbRt.anchorMin = new Vector2(0.60f, 0.55f); vbRt.anchorMax = new Vector2(0.96f, 0.85f); vbRt.offsetMin = Vector2.zero; vbRt.offsetMax = Vector2.zero; }
+    }
+
+    // Event badges
+    if (apt.ActiveEvents.Count > 0)
+    {
+        var evtBadge = UI.Badge(card.transform, $"{apt.ActiveEvents.Count} event(s)", Theme.DangerDark, fontSize: 8);
+        var ebRt = evtBadge.GetComponent<RectTransform>();
+        if (ebRt != null) { ebRt.anchorMin = new Vector2(0.40f, 0.05f); ebRt.anchorMax = new Vector2(0.58f, 0.25f); ebRt.offsetMin = Vector2.zero; ebRt.offsetMax = Vector2.zero; }
+    }
+
+    // Click to expand
+    var btn = card.AddComponent<Button>();
+    var colors = btn.colors;
+    colors.normalColor = Color.white;
+    colors.highlightedColor = new Color(1.1f, 1.1f, 1.1f, 1f);
+    colors.pressedColor = new Color(0.75f, 0.75f, 0.75f, 1f);
+    colors.selectedColor = Color.white;
+    colors.fadeDuration = 0.1f;
+    btn.colors = colors;
+
+    var targetApt = apt;
+    ((UnityEvent)btn.onClick).AddListener((UnityAction)(() =>
+    {
+        Sound.Click();
+        _selectedApartment = targetApt;
+        RebuildUI();
+    }));
+}
+
+private void BuildApartmentDetailInline(Transform scroll, InvestmentManager mgr, ApartmentData apt)
+{
+    Melon<RealEstateModMain>.Logger.Msg($"[TRM-UI] BuildApartmentDetailInline: Unit #{apt.UnitNumber}");
+
+    // Expanded card with dynamic VLG height
+    var card = Glass.Card(scroll, 0f, "AptDetail");
+    var cardLe = card.GetComponent<LayoutElement>();
+    if (cardLe != null) { cardLe.preferredHeight = 0; cardLe.minHeight = 0; }
+
+    var vlg = card.AddComponent<VerticalLayoutGroup>();
+    vlg.spacing = 4f;
+    vlg.padding = new RectOffset(8, 8, 8, 8);
+    vlg.childControlWidth = true;
+    vlg.childControlHeight = false;
+    vlg.childForceExpandWidth = true;
+    vlg.childForceExpandHeight = false;
+
+    var csf = card.AddComponent<ContentSizeFitter>();
+    csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+    // Header: Unit # + Collapse
+    var headerRow = MkSized(card.transform, Color.clear, 30f, "AptDetailHeader");
+    var headerHlg = headerRow.AddComponent<HorizontalLayoutGroup>();
+    headerHlg.spacing = 4f;
+    headerHlg.childControlWidth = true;
+    headerHlg.childControlHeight = true;
+    headerHlg.childForceExpandWidth = true;
+    headerHlg.childForceExpandHeight = true;
+
+    var unitLblGo = MkPanel("UnitLbl", headerRow.transform, Color.clear);
+    MakeText("UnitTitle", $"Unit #{apt.UnitNumber} — Detail", unitLblGo, 15, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f);
+
+    MakeButton(headerRow.transform, "Collapse", Theme.Alpha(Theme.Bg3, 0.5f), 28f, () =>
+    {
+        _selectedApartment = null;
+        RebuildUI();
+    });
+
+    // Divider
+    MkSized(card.transform, Theme.Divider, 1f, "Div1");
+
+    // ── Condition ──
+    var condHdr = MkSized(card.transform, Color.clear, 22f, "CondHdr");
+    MakeText("CondTitle", $"Condition: {apt.Condition:N0}%", condHdr, 13, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f, 4f);
+    MakeProgressBar(card.transform, apt.Condition / 100f, ConditionColor(apt.Condition), 12f);
+
+    MkSized(card.transform, Color.clear, 4f, "Sp1");
+
+    // ── Rent ──
+    var rentHdr = MkSized(card.transform, Color.clear, 22f, "RentHdr");
+    MakeText("RentTitle", "RENT", rentHdr, 13, FontStyle.Bold, TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f, 4f);
+
+    var rentRow = MkSized(card.transform, Color.clear, 34f, "RentRow");
+    var rentHlg = rentRow.AddComponent<HorizontalLayoutGroup>();
+    rentHlg.spacing = 4f;
+    rentHlg.childControlWidth = true;
+    rentHlg.childControlHeight = true;
+    rentHlg.childForceExpandWidth = true;
+    rentHlg.childForceExpandHeight = true;
+
+    var capturedApt = apt;
+    MakeButton(rentRow.transform, "-$50", Theme.DangerDark, 32f, () =>
+    {
+        if (capturedApt.CurrentRent > 50f)
+        {
+            capturedApt.CurrentRent -= 50f;
+            Sound.Click();
+            RebuildUI();
+        }
+    });
+
+    var rentDisplay = MkPanel("RentDisplay", rentRow.transform, Theme.Bg3);
+    MakeText("RentAmt", $"{FormatMoney(apt.CurrentRent)}/d", rentDisplay, 15, FontStyle.Bold,
+        TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+
+    MakeButton(rentRow.transform, "+$50", Theme.SuccessDark, 32f, () =>
+    {
+        capturedApt.CurrentRent += 50f;
+        Sound.Click();
+        RebuildUI();
+    });
+
+    // Rent diff note
+    if (apt.CurrentRent != apt.BaseRent)
+    {
+        float diff = apt.CurrentRent - apt.BaseRent;
+        string diffSign = diff > 0 ? "+" : "";
+        Color diffColor = diff > 0 ? Theme.Danger : Theme.Success;
+        var rentNote = MkSized(card.transform, Color.clear, 18f, "RentNote");
+        var rnText = MakeText("RentDiff", $"Base: {FormatMoney(apt.BaseRent)} ({diffSign}{FormatMoney(diff)})",
+            rentNote, 10, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        ((Component)rnText).GetComponent<Text>().color = diffColor;
+    }
+
+    MkSized(card.transform, Color.clear, 4f, "Sp2");
+
+    // ── Tenant section ──
+    var tenHdr = MkSized(card.transform, Color.clear, 22f, "TenHdr");
+    MakeText("TenTitle", "TENANT", tenHdr, 13, FontStyle.Bold, TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f, 4f);
+
+    if (apt.IsVacant)
+    {
+        // Check for active campaign
+        AdCampaignData campaign = null;
+        try
+        {
+            var campaigns = TenantMgr?.ActiveCampaigns;
+            campaign = campaigns?.FirstOrDefault(c => c.ApartmentId == apt.Id);
+        }
+        catch { }
+
+        if (campaign != null)
+        {
+            if (campaign.IsComplete && campaign.ApplicantNpcNames.Count > 0)
+            {
+                // Applicants found
+                var foundRow = MkSized(card.transform, Theme.Alpha(Theme.Success, 0.15f), 26f, "Found");
+                MakeText("FoundLbl", $"{campaign.ApplicantNpcNames.Count} applicant(s) found!", foundRow,
+                    12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+
+                foreach (var npcName in campaign.ApplicantNpcNames)
+                {
+                    var appCard = MkSized(card.transform, Theme.Bg3, 40f, $"App_{npcName}");
+                    Effects.ApplyRounded(appCard, Theme.Bg3, Theme.RadiusSM);
+                    MakeText("AppName", TruncateName(npcName, 18), appCard, 12, FontStyle.Normal,
+                        TextAnchor.MiddleLeft, 0.04f, 0.1f, 0.60f, 0.9f, 4f);
+
+                    var captName = npcName;
+                    var captApt = apt;
+                    MakeButton(appCard.transform, "Accept", Theme.Success, 32f, () =>
+                    {
+                        try
+                        {
+                            if (TenantMgr.TryAcceptTenant(captApt, captName))
+                            {
+                                Sound.Success();
+                                Toast.Success($"{captName} moved in!");
+                                RebuildUI();
+                            }
+                            else { Sound.Error(); Toast.Error("Could not accept tenant."); }
+                        }
+                        catch (Exception ex) { Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Accept error: {ex}"); }
+                    });
+                    // Anchor the accept button to right side
+                    var abGo = appCard.transform.GetChild(appCard.transform.childCount - 1).gameObject;
+                    var abRt = abGo.GetComponent<RectTransform>();
+                    if (abRt != null) { abRt.anchorMin = new Vector2(0.62f, 0.1f); abRt.anchorMax = new Vector2(0.96f, 0.9f); abRt.offsetMin = Vector2.zero; abRt.offsetMax = Vector2.zero; }
+                }
+            }
+            else
+            {
+                // Campaign still searching
+                var searchCard = MkSized(card.transform, Theme.Bg3, 45f, "Searching");
+                Effects.ApplyRounded(searchCard, Theme.Bg3, Theme.RadiusSM);
+                MakeText("SearchLbl", $"Searching... {campaign.DaysRemaining}d remaining", searchCard,
+                    12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+                Spinner.Create(searchCard.transform, 20f, Theme.Info);
+            }
+        }
+        else
+        {
+            // No campaign — offer to start one
+            var noCampRow = MkSized(card.transform, Theme.Bg2, 24f, "NoCamp");
+            MakeText("NoCampLbl", "No tenants. Start an ad campaign.", noCampRow,
+                12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+
+            MkSized(card.transform, Color.clear, 2f, "SpCamp");
+
+            var budgetRow = MkSized(card.transform, Color.clear, 32f, "BudgetRow");
+            var budgetHlg = budgetRow.AddComponent<HorizontalLayoutGroup>();
+            budgetHlg.spacing = 3f;
+            budgetHlg.childControlWidth = true;
+            budgetHlg.childControlHeight = true;
+            budgetHlg.childForceExpandWidth = true;
+            budgetHlg.childForceExpandHeight = true;
+
+            float[] budgets = { 100f, 250f, 500f, 1000f };
+            foreach (var budget in budgets)
+            {
+                bool canAfford = _cachedBalance >= budget;
+                Color btnColor = canAfford ? Theme.SuccessDark : Theme.Bg3;
+                var captBudget = budget;
+                var captApt2 = apt;
+
+                MakeButton(budgetRow.transform, $"${budget:N0}", btnColor, 30f, () =>
+                {
+                    if (!canAfford) { Sound.Error(); Toast.Warning("Insufficient funds!"); return; }
+                    try
+                    {
+                        if (TenantMgr.TryStartCampaign(captApt2, captBudget))
+                        {
+                            Sound.Success();
+                            Toast.Info("Ad campaign started!");
+                            RebuildUI();
+                        }
+                        else { Sound.Error(); Toast.Error("Could not start campaign."); }
+                    }
+                    catch (Exception ex) { Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Campaign error: {ex}"); }
+                });
+            }
+        }
+    }
+    else if (apt.Tenant != null)
+    {
+        // ── Occupied tenant info ──
+        var tenant = apt.Tenant;
+
+        var tenantCard = MkSized(card.transform, Theme.Bg3, 80f, "TenantInfo");
+        Effects.ApplyRounded(tenantCard, Theme.Bg3, Theme.RadiusSM);
+
+        MakeText("TName", tenant.NpcFullName, tenantCard, 15, FontStyle.Bold,
+            TextAnchor.UpperLeft, 0.04f, 0.65f, 0.96f, 0.95f, 4f);
+
+        // Happiness
+        float happiness = apt.HappinessComputed;
+        MakeText("HappyLbl", $"Happiness: {happiness:N0}%", tenantCard, 10, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.04f, 0.45f, 0.50f, 0.65f, 4f);
+        var happyBar = MakeProgressBar(tenantCard.transform, happiness / 100f, HappinessColor(happiness), 6f);
+        var hbRt = happyBar.GetComponent<RectTransform>();
+        if (hbRt != null) { hbRt.anchorMin = new Vector2(0.50f, 0.50f); hbRt.anchorMax = new Vector2(0.96f, 0.62f); hbRt.offsetMin = Vector2.zero; hbRt.offsetMax = Vector2.zero; }
+
+        // Stats
+        MakeText("Days", $"Days: {tenant.DaysLiving}", tenantCard, 10, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.04f, 0.08f, 0.50f, 0.40f, 4f);
+        MakeText("Paid", $"Paid: {FormatMoney(tenant.TotalRentPaid)}", tenantCard, 10, FontStyle.Normal,
+            TextAnchor.MiddleRight, 0.50f, 0.08f, 0.96f, 0.40f, 0f, 4f);
+
+        // Warning
+        if (tenant.WarningDaysRemaining > 0)
+        {
+            var warnRow = MkSized(card.transform, Theme.Alpha(Theme.Danger, 0.15f), 24f, "Warn");
+            MakeText("WarnLbl", $"Tenant warning: {tenant.WarningDaysRemaining} days to improve conditions",
+                warnRow, 11, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        }
+        if (tenant.IsLeaving)
+        {
+            var leavingRow = MkSized(card.transform, Theme.Alpha(Theme.Danger, 0.25f), 24f, "Leaving");
+            MakeText("LeaveLbl", "Tenant is leaving!", leavingRow, 11, FontStyle.Bold, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        }
+
+        // Evict button (2-click)
+        MkSized(card.transform, Color.clear, 2f, "SpEvict");
+        if (_confirmEvict)
+        {
+            MakeButton(card.transform, "CONFIRM EVICT?", Theme.Danger, 32f, () =>
+            {
+                try
+                {
+                    if (TenantMgr.TryEvictTenant(capturedApt))
+                    {
+                        Sound.Success();
+                        Toast.Info("Tenant evicted.");
+                        _confirmEvict = false;
+                        RebuildUI();
+                    }
+                    else
+                    {
+                        Sound.Error();
+                        Toast.Error("Eviction failed!");
+                        _confirmEvict = false;
+                        RebuildUI();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Evict error: {ex}");
+                    _confirmEvict = false;
+                }
+            });
+            MakeButton(card.transform, "Cancel", Theme.Alpha(Theme.Bg3, 0.5f), 26f, () =>
+            {
+                _confirmEvict = false;
+                RebuildUI();
+            });
+        }
+        else
+        {
+            MakeButton(card.transform, "Evict Tenant", Theme.Danger, 32f, () =>
+            {
+                _confirmEvict = true;
+                RebuildUI();
+            });
+        }
+    }
+
+    MkSized(card.transform, Color.clear, 4f, "Sp3");
+
+    // ── Events ──
+    if (apt.ActiveEvents.Count > 0)
+    {
+        var evtHdr = MkSized(card.transform, Color.clear, 22f, "EvtHdr");
+        MakeText("EvtTitle", $"EVENTS ({apt.ActiveEvents.Count})", evtHdr, 13, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f, 4f);
+
+        foreach (var evt in apt.ActiveEvents)
+        {
+            BuildEventCard(card.transform, mgr, apt, evt);
+        }
+    }
+
+    MkSized(card.transform, Color.clear, 4f, "Sp4");
+
+    // ── Upgrade button ──
+    if (apt.UpgradeLevel < 3)
+    {
+        float upgCost = apt.UpgradeCost;
+        bool canUpgrade = _cachedBalance >= upgCost;
+        string upgLabel = $"Upgrade Unit (Lv {apt.UpgradeLevel + 1}) — {FormatMoney(upgCost)}";
+
+        if (canUpgrade)
+        {
+            MakeButton(card.transform, upgLabel, Theme.Primary, 34f, () =>
+            {
+                try
+                {
+                    if (TenantMgr.TryUpgradeApartment(capturedApt))
+                    {
+                        Sound.Success();
+                        Toast.Success($"Unit #{capturedApt.UnitNumber} upgraded!");
+                        RebuildUI();
+                    }
+                    else { Sound.Error(); Toast.Error("Upgrade failed!"); }
+                }
+                catch (Exception ex) { Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Apt upgrade error: {ex}"); Sound.Error(); }
+            });
+        }
+        else
+        {
+            var noUpg = MkSized(card.transform, Theme.Bg2, 26f, "NoUpg");
+            MakeText("NoUpgLbl", $"Upgrade: {FormatMoney(upgCost)} — need more funds", noUpg,
+                12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        }
+    }
+    else
+    {
+        var maxUpg = MkSized(card.transform, Theme.Alpha(Theme.Gold, 0.15f), 24f, "MaxUpg");
+        MakeText("MaxUpgLbl", "MAX UPGRADE (Level 3)", maxUpg, 12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+    }
+}
+
+private void BuildEventCard(Transform parent, InvestmentManager mgr, ApartmentData apt, ApartmentEvent evt)
+{
+    var evtCard = MkSized(parent, Theme.Alpha(Theme.Danger, 0.1f), 50f, $"Evt_{evt.Type}");
+    Effects.ApplyRounded(evtCard, Theme.Alpha(Theme.Danger, 0.1f), Theme.RadiusSM);
+
+    // Event type name (add spaces before capitals)
+    string evtName = System.Text.RegularExpressions.Regex.Replace(evt.Type.ToString(), "(\\B[A-Z])", " $1");
+    var evtNameTxt = MakeText("EvtName", evtName, evtCard, 12, FontStyle.Bold,
+        TextAnchor.UpperLeft, 0.04f, 0.55f, 0.60f, 0.95f, 4f);
+    ((Component)evtNameTxt).GetComponent<Text>().color = Theme.Danger;
+
+    MakeText("EvtCost", FormatMoney(evt.RepairCost), evtCard, 10, FontStyle.Bold,
+        TextAnchor.UpperRight, 0.60f, 0.55f, 0.96f, 0.95f, 0f, 4f);
+
+    if (evt.IsBeingRepaired)
+    {
+        // Repair in progress
+        float progress = evt.FixTimeHours > 0 ? 1f - (evt.FixTimeRemaining / (evt.FixTimeHours * 3600f)) : 1f;
+        var pb = MakeProgressBar(evtCard.transform, progress, Theme.Info, 5f);
+        var pbRt = pb.GetComponent<RectTransform>();
+        if (pbRt != null) { pbRt.anchorMin = new Vector2(0.04f, 0.30f); pbRt.anchorMax = new Vector2(0.96f, 0.45f); pbRt.offsetMin = Vector2.zero; pbRt.offsetMax = Vector2.zero; }
+
+        var repText = MakeText("RepLbl", "Repairing...", evtCard, 10, FontStyle.Italic,
+            TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.50f, 0.30f, 4f);
+        ((Component)repText).GetComponent<Text>().color = Theme.Info;
+    }
+    else
+    {
+        // Action buttons
+        var capturedApt = apt;
+        var capturedEvt = evt;
+
+        // Dispatch janitor
+        var janitor = TenantMgr?.Janitor;
+        if (janitor != null && janitor.IsHired && !janitor.IsOnCooldown)
+        {
+            MakeButton(evtCard.transform, "Janitor", Theme.Alpha(Theme.Info, 0.6f), 24f, () =>
+            {
+                try
+                {
+                    if (TenantMgr.TryDispatchJanitor(capturedApt))
+                    {
+                        Sound.Success();
+                        Toast.Info("Janitor dispatched!");
+                        RebuildUI();
+                    }
+                    else { Sound.Error(); Toast.Warning("Janitor unavailable."); }
+                }
+                catch (Exception ex) { Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Dispatch error: {ex}"); }
+            });
+            var djGo = evtCard.transform.GetChild(evtCard.transform.childCount - 1).gameObject;
+            var djRt = djGo.GetComponent<RectTransform>();
+            if (djRt != null) { djRt.anchorMin = new Vector2(0.04f, 0.05f); djRt.anchorMax = new Vector2(0.48f, 0.45f); djRt.offsetMin = Vector2.zero; djRt.offsetMax = Vector2.zero; }
+        }
+
+        // Manual repair
+        bool canAffordRepair = _cachedBalance >= evt.RepairCost;
+        MakeButton(evtCard.transform, $"Fix {FormatMoney(evt.RepairCost)}",
+            canAffordRepair ? Theme.Alpha(Theme.Warning, 0.6f) : Theme.Bg3, 24f, () =>
+        {
+            if (!canAffordRepair) { Sound.Error(); Toast.Warning("Insufficient funds!"); return; }
+            try
+            {
+                if (TenantMgr.TryRepairApartment(capturedApt))
+                {
+                    Sound.Success();
+                    Toast.Success("Repair started!");
+                    RebuildUI();
+                }
+                else { Sound.Error(); Toast.Error("Repair failed!"); }
+            }
+            catch (Exception ex) { Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] Repair error: {ex}"); }
+        });
+        var mrGo = evtCard.transform.GetChild(evtCard.transform.childCount - 1).gameObject;
+        var mrRt = mrGo.GetComponent<RectTransform>();
+        if (mrRt != null) { mrRt.anchorMin = new Vector2(0.52f, 0.05f); mrRt.anchorMax = new Vector2(0.96f, 0.45f); mrRt.offsetMin = Vector2.zero; mrRt.offsetMax = Vector2.zero; }
+    }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  SCREEN 5: JANITOR
+//  Paste into RealEstateApp.cs (replace existing BuildJanitorScreen region)
+// ═══════════════════════════════════════════════════════════════
+
+private void BuildJanitorScreen(InvestmentManager mgr)
+{
+    Melon<RealEstateModMain>.Logger.Msg("[TRM-UI] BuildJanitorScreen");
+
+    try
+    {
+        var root = MkPanel("JanitorRoot", _container.transform, Theme.Bg1);
+        UI.StretchFull(root);
+
+        GradientHeader.CreateBackHeader(root.transform, "Janitor", () => ShowDashboard(), 0.10f);
+
+        var contentArea = MkPanel("JanitorContent", root.transform, Color.clear);
+        AnchorTo(contentArea, 0f, 0f, 1f, 0.90f);
+
+        var scroll = MakeScroll(contentArea.transform, 0f, 0f, 1f, 1f, 6f);
+
+        JanitorData janitor = null;
+        try { janitor = TenantMgr?.Janitor; }
+        catch (Exception ex) { Melon<RealEstateModMain>.Logger.Warning($"[TRM-UI] Janitor access error: {ex.Message}"); }
+
+        if (janitor == null)
+        {
+            var noSys = MkSized(scroll, Theme.Bg2, 40f, "NoSys");
+            MakeText("NoSysLbl", "Janitor system not available.", noSys, 12, FontStyle.Italic,
+                TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+            return;
+        }
+
+        if (!janitor.IsHired)
+        {
+            BuildJanitorHireView(scroll, mgr, janitor);
+        }
+        else
+        {
+            BuildJanitorManageView(scroll, mgr, janitor);
+        }
+
+        PageTransition.FadeIn(root);
+    }
+    catch (Exception ex)
+    {
+        Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] BuildJanitorScreen error: {ex}");
+    }
+}
+
+private void BuildJanitorHireView(Transform scroll, InvestmentManager mgr, JanitorData janitor)
+{
+    // Info card
+    var infoCard = Glass.Card(scroll, 120f, "JanitorInfo");
+
+    var titleAccent = MkPanel("InfoAccent", infoCard.transform, Theme.Warning);
+    AnchorTo(titleAccent, 0f, 0f, 0.015f, 1f);
+
+    MakeText("JanTitle", "Property Janitor", infoCard, 18, FontStyle.Bold,
+        TextAnchor.UpperCenter, 0.04f, 0.70f, 0.96f, 0.95f);
+    MakeText("JanDesc", "Hire a janitor to automatically repair your\nproperties and apartments. They level up\nwith experience, becoming faster and cheaper.",
+        infoCard, 12, FontStyle.Normal, TextAnchor.UpperCenter, 0.04f, 0.15f, 0.96f, 0.68f);
+
+    // Level progression table
+    MkSized(scroll, Color.clear, 4f, "Sp1");
+    var lvlHeader = MkSized(scroll, Theme.Bg0, 24f, "LvlHeader");
+    MakeText("LvlHdr", "LEVEL PROGRESSION", lvlHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+    string[] levelTitles = { "Apprentice", "Handyman", "Technician", "Expert", "Master" };
+    float[] salaries = { 100f, 200f, 350f, 550f, 800f };
+    float[] cooldowns = { 8f, 6f, 4f, 3f, 2f };
+
+    for (int i = 0; i < 5; i++)
+    {
+        Color rowBg = i == 0 ? Theme.Alpha(Theme.Warning, 0.1f) : Theme.Bg2;
+        var row = MkSized(scroll, rowBg, 32f, $"Level_{i + 1}");
+        Effects.ApplyRounded(row, rowBg, Theme.RadiusSM);
+
+        Color lblColor = i == 0 ? Theme.Warning : Theme.TextSecondary;
+        var lvText = MakeText($"Lv{i + 1}", $"Lv{i + 1}: {levelTitles[i]}", row, 12, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.50f, 0.95f, 4f);
+        ((Component)lvText).GetComponent<Text>().color = lblColor;
+
+        MakeText($"Salary{i + 1}", $"${salaries[i]:N0}/d  |  {cooldowns[i]:N0}h CD", row, 10, FontStyle.Normal,
+            TextAnchor.MiddleRight, 0.50f, 0.05f, 0.96f, 0.95f, 0f, 4f);
+    }
+
+    // Hire button
+    MkSized(scroll, Color.clear, 8f, "Sp2");
+    MakeButton(scroll, "Hire Janitor", Theme.Success, 42f, () =>
+    {
+        if (mgr.TryHireEngineer())
+        {
+            Sound.CashRegister();
+            Toast.Success("Janitor hired! Set a repair budget to get started.");
+            RebuildUI();
+        }
+        else { Sound.Error(); Toast.Error("Could not hire janitor."); }
+    });
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+}
+
+private void BuildJanitorManageView(Transform scroll, InvestmentManager mgr, JanitorData janitor)
+{
+    // ── Level & Title card ──
+    Color levelBadgeColor = janitor.IsMaxLevel ? Theme.Gold : Theme.Warning;
+    var levelCard = Glass.Card(scroll, 75f, "LevelCard");
+
+    var lvAccent = MkPanel("LvAccent", levelCard.transform, levelBadgeColor);
+    AnchorTo(lvAccent, 0f, 0f, 0.02f, 1f);
+
+    // Level badge
+    var lvBadge = UI.Badge(levelCard.transform, $"Lv {janitor.Level}", levelBadgeColor, fontSize: 12);
+    var lvRt = lvBadge.GetComponent<RectTransform>();
+    if (lvRt != null) { lvRt.anchorMin = new Vector2(0.04f, 0.55f); lvRt.anchorMax = new Vector2(0.22f, 0.90f); lvRt.offsetMin = Vector2.zero; lvRt.offsetMax = Vector2.zero; }
+
+    // Title
+    MakeText("JanTitleLbl", janitor.Title, levelCard, 18, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.24f, 0.50f, 0.96f, 0.95f);
+
+    // XP bar
+    if (!janitor.IsMaxLevel)
+    {
+        MakeText("XpLbl", $"XP: {janitor.Experience}/{janitor.XpForNextLevel:N0}", levelCard, 10, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.24f, 0.28f, 0.60f, 0.48f);
+
+        var xpBar = MakeProgressBar(levelCard.transform, janitor.XpProgress, levelBadgeColor, 8f);
+        var xpRt = xpBar.GetComponent<RectTransform>();
+        if (xpRt != null) { xpRt.anchorMin = new Vector2(0.04f, 0.08f); xpRt.anchorMax = new Vector2(0.96f, 0.25f); xpRt.offsetMin = Vector2.zero; xpRt.offsetMax = Vector2.zero; }
+
+        var pctText = MakeText("XpPct", $"{janitor.XpProgress * 100f:N0}%", levelCard, 10, FontStyle.Bold,
+            TextAnchor.MiddleRight, 0.80f, 0.28f, 0.96f, 0.48f, 0f, 4f);
+        ((Component)pctText).GetComponent<Text>().color = levelBadgeColor;
+    }
+    else
+    {
+        var maxText = MakeText("MaxLvl", "MAX LEVEL", levelCard, 12, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.24f, 0.10f, 0.96f, 0.48f);
+        ((Component)maxText).GetComponent<Text>().color = Theme.Gold;
+    }
+
+    // ── Cooldown status ──
+    MkSized(scroll, Color.clear, 4f, "Sp3");
+    if (janitor.IsOnCooldown)
+    {
+        float hoursLeft = janitor.CooldownRemaining / 3600f;
+        var cdRow = MkSized(scroll, Theme.Alpha(Theme.Warning, 0.15f), 28f, "Cooldown");
+        var cdText = MakeText("CdLbl", $"Cooldown: Ready in {hoursLeft:N1}h", cdRow, 12, FontStyle.Italic,
+            TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        ((Component)cdText).GetComponent<Text>().color = Theme.Warning;
+    }
+    else
+    {
+        var readyCard = MkSized(scroll, Theme.Alpha(Theme.Success, 0.15f), 28f, "Ready");
+        Effects.ApplyRounded(readyCard, Theme.Alpha(Theme.Success, 0.15f), Theme.RadiusSM);
+        var readyText = MakeText("ReadyLbl", "READY", readyCard, 12, FontStyle.Bold,
+            TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        ((Component)readyText).GetComponent<Text>().color = Theme.Success;
+    }
+
+    // ── Budget section ──
+    MkSized(scroll, Color.clear, 6f, "Sp4");
+    var budgetHeader = MkSized(scroll, Theme.Bg0, 26f, "BudgetHeader");
+    MakeText("BudgetHdr", $"BUDGET: {FormatMoney(janitor.Budget)}", budgetHeader, 14, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+    // Top-up buttons
+    var topUpRow = MkSized(scroll, Color.clear, 34f, "TopUpRow");
+    var topHlg = topUpRow.AddComponent<HorizontalLayoutGroup>();
+    topHlg.spacing = 4f;
+    topHlg.childControlWidth = true;
+    topHlg.childControlHeight = true;
+    topHlg.childForceExpandWidth = true;
+    topHlg.childForceExpandHeight = true;
+
+    float[] topUpAmounts = { 500f, 1000f, 5000f };
+    foreach (var amount in topUpAmounts)
+    {
+        var capturedAmount = amount;
+        bool canAfford = _cachedBalance >= amount;
+        MakeButton(topUpRow.transform, $"+{FormatMoney(amount)}", canAfford ? Theme.SuccessDark : Theme.Bg3, 32f, () =>
+        {
+            if (!canAfford) { Sound.Error(); Toast.Warning("Insufficient funds!"); return; }
+            if (mgr.TryTopUpBudget(capturedAmount))
+            {
+                Sound.CashRegister();
+                Toast.Success($"Added {FormatMoney(capturedAmount)} to budget!");
+                _cachedBalance -= capturedAmount;
+                RebuildUI();
+            }
+            else { Sound.Error(); Toast.Error("Top-up failed!"); }
+        });
+    }
+
+    // Withdraw buttons
+    var withdrawRow = MkSized(scroll, Color.clear, 34f, "WithdrawRow");
+    var wdHlg = withdrawRow.AddComponent<HorizontalLayoutGroup>();
+    wdHlg.spacing = 4f;
+    wdHlg.childControlWidth = true;
+    wdHlg.childControlHeight = true;
+    wdHlg.childForceExpandWidth = true;
+    wdHlg.childForceExpandHeight = true;
+
+    float[] withdrawAmounts = { 500f, 1000f };
+    foreach (var amount in withdrawAmounts)
+    {
+        var capturedAmount = amount;
+        bool canWithdraw = janitor.Budget >= amount;
+        MakeButton(withdrawRow.transform, $"-{FormatMoney(amount)}", canWithdraw ? Theme.DangerDark : Theme.Bg3, 32f, () =>
+        {
+            if (!canWithdraw) { Sound.Error(); Toast.Warning("Not enough in budget!"); return; }
+            if (mgr.TryWithdrawBudget(capturedAmount))
+            {
+                Sound.Success();
+                Toast.Info($"Withdrew {FormatMoney(capturedAmount)} from budget.");
+                _cachedBalance += capturedAmount;
+                RebuildUI();
+            }
+            else { Sound.Error(); Toast.Error("Withdrawal failed!"); }
+        });
+    }
+
+    // Salary note
+    var salaryNote = MkSized(scroll, Color.clear, 18f, "SalaryNote");
+    MakeText("SalaryLbl", $"Daily salary: {FormatMoney(janitor.DailySalary)}", salaryNote,
+        10, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+
+    // ── Repair Threshold ──
+    MkSized(scroll, Color.clear, 6f, "Sp5");
+    var threshHeader = MkSized(scroll, Theme.Bg0, 26f, "ThreshHeader");
+    MakeText("ThreshHdr", $"REPAIR THRESHOLD: {janitor.RepairThreshold:N0}%", threshHeader, 14, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+    var threshRow = MkSized(scroll, Color.clear, 34f, "ThreshRow");
+    var thHlg = threshRow.AddComponent<HorizontalLayoutGroup>();
+    thHlg.spacing = 3f;
+    thHlg.childControlWidth = true;
+    thHlg.childControlHeight = true;
+    thHlg.childForceExpandWidth = true;
+    thHlg.childForceExpandHeight = true;
+
+    float[] thresholds = { 30f, 50f, 60f, 70f, 90f };
+    foreach (var thresh in thresholds)
+    {
+        float capturedThresh = thresh;
+        bool isActive = Math.Abs(janitor.RepairThreshold - thresh) < 1f;
+        Color btnCol = isActive ? Theme.Primary : Theme.Bg3;
+
+        MakeButton(threshRow.transform, $"{thresh:N0}%", btnCol, 32f, () =>
+        {
+            janitor.RepairThreshold = capturedThresh;
+            Sound.Click();
+            mgr.Save();
+            RebuildUI();
+        });
+    }
+
+    // ── Notifications toggle ──
+    MkSized(scroll, Color.clear, 4f, "Sp6");
+
+    var notifRow = MkSized(scroll, Color.clear, 36f, "NotifRow");
+    var nfHlg = notifRow.AddComponent<HorizontalLayoutGroup>();
+    nfHlg.spacing = 4f;
+    nfHlg.childControlWidth = true;
+    nfHlg.childControlHeight = true;
+    nfHlg.childForceExpandWidth = true;
+    nfHlg.childForceExpandHeight = true;
+
+    var notifLabel = MkPanel("NotifLbl", notifRow.transform, Color.clear);
+    MakeText("NotifText", "SMS Notifications", notifLabel, 12, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0f, 0f, 1f, 1f);
+
+    Color toggleColor = janitor.NotificationsEnabled ? Theme.Success : Theme.Bg3;
+    string toggleLabel = janitor.NotificationsEnabled ? "ON" : "OFF";
+    MakeButton(notifRow.transform, toggleLabel, toggleColor, 34f, () =>
+    {
+        janitor.NotificationsEnabled = !janitor.NotificationsEnabled;
+        Sound.Click();
+        mgr.Save();
+        RebuildUI();
+    });
+
+    // ── Stats card ──
+    MkSized(scroll, Color.clear, 8f, "Sp7");
+    var statsHeader = MkSized(scroll, Theme.Bg0, 26f, "StatsHeader");
+    MakeText("StatsHdr", "JANITOR STATS", statsHeader, 14, FontStyle.Bold, TextAnchor.MiddleLeft, 0.02f, 0f, 1f, 1f, 8f);
+
+    var statsCard = MkSized(scroll, Theme.Bg2, 80f, "JanitorStats");
+    Effects.ApplyRounded(statsCard, Theme.Bg2, Theme.RadiusSM);
+    Effects.AddShadow(statsCard, Theme.ShadowColor, 2f, -2f);
+
+    MakeText("StatSalary", $"Total Salary Paid: {FormatMoney(janitor.TotalSalaryPaid)}", statsCard, 12, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0.04f, 0.65f, 0.96f, 0.95f, 4f);
+    MakeText("StatRepairs", $"Total Repairs Done: {janitor.TotalRepairsDone}", statsCard, 12, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0.04f, 0.35f, 0.96f, 0.65f, 4f);
+    MakeText("StatCost", $"Total Repair Spent: {FormatMoney(janitor.TotalRepairSpent)}", statsCard, 12, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0.04f, 0.05f, 0.96f, 0.35f, 4f);
+
+    // ── Fire button (2-click) ──
+    MkSized(scroll, Color.clear, 8f, "Sp8");
+    MkSized(scroll, Theme.Divider, 1f, "Div");
+    MkSized(scroll, Color.clear, 4f, "Sp9");
+
+    if (_confirmFire)
+    {
+        MakeButton(scroll, "CONFIRM: Fire Janitor?", Theme.Danger, 38f, () =>
+        {
+            if (mgr.TryFireEngineer())
+            {
+                Sound.Success();
+                Toast.Info("Janitor dismissed.");
+                _confirmFire = false;
+                RebuildUI();
+            }
+            else
+            {
+                Sound.Error();
+                Toast.Error("Could not fire janitor!");
+                _confirmFire = false;
+                RebuildUI();
+            }
+        });
+        MkSized(scroll, Color.clear, 2f, "SpFire");
+        MakeButton(scroll, "Cancel", Theme.Alpha(Theme.Bg3, 0.5f), 30f, () =>
+        {
+            _confirmFire = false;
+            RebuildUI();
+        });
+    }
+    else
+    {
+        MakeButton(scroll, "Fire Janitor", Theme.Danger, 38f, () =>
+        {
+            _confirmFire = true;
+            RebuildUI();
+        });
+    }
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  SCREEN 6: TENANT OVERVIEW
+//  Paste into RealEstateApp.cs (replace existing BuildTenantOverview region)
+// ═══════════════════════════════════════════════════════════════
+
+private void BuildTenantOverview(InvestmentManager mgr)
+{
+    Melon<RealEstateModMain>.Logger.Msg("[TRM-UI] BuildTenantOverview");
+
+    try
+    {
+        var root = MkPanel("TenantRoot", _container.transform, Theme.Bg1);
+        UI.StretchFull(root);
+
+        GradientHeader.CreateBackHeader(root.transform, "Tenants", () => ShowDashboard(), 0.10f);
+
+        var contentArea = MkPanel("TenantContent", root.transform, Color.clear);
+        AnchorTo(contentArea, 0f, 0f, 1f, 0.90f);
+
+        // ── Manual tab bar: All Tenants / By Building ──
+        var tabRow = MkSized(contentArea.transform, Theme.Bg2, 34f, "TenantTabBar");
+        var tabHlg = tabRow.AddComponent<HorizontalLayoutGroup>();
+        tabHlg.spacing = 2f;
+        tabHlg.childControlWidth = true;
+        tabHlg.childControlHeight = true;
+        tabHlg.childForceExpandWidth = true;
+        tabHlg.childForceExpandHeight = true;
+
+        // All Tenants tab
+        var allTab = MkPanel("TabAll", tabRow.transform, _tenantOverviewTab == 0 ? Theme.Bg0 : Theme.Bg3);
+        MakeText("AllLbl", "All Tenants", allTab, 13, _tenantOverviewTab == 0 ? FontStyle.Bold : FontStyle.Normal,
+            TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        var allBtn = allTab.AddComponent<Button>();
+        ((UnityEvent)allBtn.onClick).AddListener((UnityAction)(() =>
+        {
+            Sound.Click();
+            _tenantOverviewTab = 0;
+            RebuildUI();
+        }));
+
+        // By Building tab
+        var bldgTab = MkPanel("TabBldg", tabRow.transform, _tenantOverviewTab == 1 ? Theme.Bg0 : Theme.Bg3);
+        MakeText("BldgLbl", "By Building", bldgTab, 13, _tenantOverviewTab == 1 ? FontStyle.Bold : FontStyle.Normal,
+            TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        var bldgBtn = bldgTab.AddComponent<Button>();
+        ((UnityEvent)bldgBtn.onClick).AddListener((UnityAction)(() =>
+        {
+            Sound.Click();
+            _tenantOverviewTab = 1;
+            RebuildUI();
+        }));
+
+        // Tab content area
+        var tabContent = MkPanel("TabContent", contentArea.transform, Color.clear);
+        AnchorTo(tabContent, 0f, 0f, 1f, 0.93f);
+
+        if (_tenantOverviewTab == 0)
+            BuildAllTenantsTab(tabContent.transform, mgr);
+        else
+            BuildByBuildingTab(tabContent.transform, mgr);
+
+        PageTransition.FadeIn(root);
+    }
+    catch (Exception ex)
+    {
+        Melon<RealEstateModMain>.Logger.Error($"[TRM-UI] BuildTenantOverview error: {ex}");
+    }
+}
+
+private void BuildAllTenantsTab(Transform parent, InvestmentManager mgr)
+{
+    Melon<RealEstateModMain>.Logger.Msg("[TRM-UI] BuildAllTenantsTab");
+
+    var scroll = MakeScroll(parent, 0f, 0f, 1f, 1f, 6f);
+
+    // Summary stats
+    int totalTenants = 0;
+    float avgHappiness = 0f;
+    float totalRent = 0f;
+    int warningCount = 0;
+
+    try
+    {
+        totalTenants = TenantMgr?.GetTotalTenantCount() ?? 0;
+        avgHappiness = TenantMgr?.GetAverageHappiness() ?? 0f;
+        totalRent = TenantMgr?.GetTotalRentIncome() ?? 0f;
+        warningCount = TenantMgr?.GetWarningCount() ?? 0;
+    }
+    catch (Exception ex)
+    {
+        Melon<RealEstateModMain>.Logger.Warning($"[TRM-UI] Tenant stats error: {ex.Message}");
+    }
+
+    // Summary card
+    var summaryCard = Glass.Card(scroll, 60f, "TenantSummary");
+
+    MakeText("TenCount", $"{totalTenants} Tenant(s)", summaryCard, 15, FontStyle.Bold,
+        TextAnchor.UpperLeft, 0.04f, 0.55f, 0.50f, 0.95f, 4f);
+
+    var avgText = MakeText("AvgHappy", $"Avg: {avgHappiness:N0}%", summaryCard, 12, FontStyle.Normal,
+        TextAnchor.UpperLeft, 0.04f, 0.10f, 0.35f, 0.55f, 4f);
+    ((Component)avgText).GetComponent<Text>().color = HappinessColor(avgHappiness);
+
+    var rentText = MakeText("TotalRent", $"+{FormatMoney(totalRent)}/d", summaryCard, 15, FontStyle.Bold,
+        TextAnchor.UpperRight, 0.50f, 0.55f, 0.96f, 0.95f, 0f, 4f);
+    ((Component)rentText).GetComponent<Text>().color = Theme.Success;
+
+    if (warningCount > 0)
+    {
+        var warnText = MakeText("WarnCount", $"{warningCount} warning(s)", summaryCard, 12, FontStyle.Bold,
+            TextAnchor.MiddleRight, 0.50f, 0.10f, 0.96f, 0.55f, 0f, 4f);
+        ((Component)warnText).GetComponent<Text>().color = Theme.Danger;
+    }
+
+    float monthlyEstimate = totalRent * 30f;
+    MakeText("MonthlyEst", $"~{FormatMoney(monthlyEstimate)}/month est.", summaryCard, 10, FontStyle.Italic,
+        TextAnchor.MiddleLeft, 0.35f, 0.10f, 0.50f, 0.55f);
+
+    MkSized(scroll, Theme.Divider, 1f, "Div");
+
+    if (totalTenants == 0)
+    {
+        var noTen = MkSized(scroll, Theme.Bg2, 40f, "NoTen");
+        MakeText("NoTenLbl", "No tenants yet. Purchase apartment buildings and start campaigns!", noTen,
+            12, FontStyle.Italic, TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+        return;
+    }
+
+    // List all tenants across all owned buildings
+    var ownedProps = mgr.OwnedProperties;
+    foreach (var prop in ownedProps)
+    {
+        if (!prop.HasApartments) continue;
+
+        List<ApartmentData> apts = null;
+        try { apts = TenantMgr?.GetApartments(prop.Id); } catch { }
+        if (apts == null) continue;
+
+        foreach (var apt in apts.Where(a => a.IsOccupied && a.Tenant != null).OrderBy(a => a.UnitNumber))
+        {
+            BuildTenantListCard(scroll, prop, apt);
+        }
+    }
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+    PageTransition.FadeInChildren(scroll);
+}
+
+private void BuildTenantListCard(Transform scroll, PropertyData prop, ApartmentData apt)
+{
+    var tenant = apt.Tenant!;
+    float happiness = apt.HappinessComputed;
+
+    var card = MkSized(scroll, Theme.Bg2, 60f, $"Tenant_{tenant.NpcFullName}");
+    Effects.ApplyRounded(card, Theme.Bg2, Theme.RadiusSM);
+    Effects.AddShadow(card, Theme.ShadowColor, 2f, -2f);
+
+    // Name
+    MakeText("TName", TruncateName(tenant.NpcFullName, 18), card, 15, FontStyle.Bold,
+        TextAnchor.UpperLeft, 0.04f, 0.55f, 0.60f, 0.95f, 4f);
+
+    // Building + unit
+    MakeText("BldgUnit", $"{TruncateName(prop.Name, 12)} #U{apt.UnitNumber}", card, 10, FontStyle.Normal,
+        TextAnchor.MiddleLeft, 0.04f, 0.28f, 0.60f, 0.55f, 4f);
+
+    // Happiness bar
+    var happyBar = MakeProgressBar(card.transform, happiness / 100f, HappinessColor(happiness), 6f);
+    var hbRt = happyBar.GetComponent<RectTransform>();
+    if (hbRt != null) { hbRt.anchorMin = new Vector2(0.04f, 0.08f); hbRt.anchorMax = new Vector2(0.55f, 0.22f); hbRt.offsetMin = Vector2.zero; hbRt.offsetMax = Vector2.zero; }
+
+    // Rent
+    var rText = MakeText("Rent", $"{FormatMoney(apt.EffectiveRent)}/d", card, 12, FontStyle.Bold,
+        TextAnchor.UpperRight, 0.60f, 0.55f, 0.96f, 0.95f, 0f, 4f);
+    ((Component)rText).GetComponent<Text>().color = Theme.Success;
+
+    // Warning badge
+    if (tenant.WarningDaysRemaining > 0)
+    {
+        var wBadge = UI.Badge(card.transform, $"WARN {tenant.WarningDaysRemaining}d", Theme.Danger, fontSize: 8);
+        var wbRt = wBadge.GetComponent<RectTransform>();
+        if (wbRt != null) { wbRt.anchorMin = new Vector2(0.60f, 0.10f); wbRt.anchorMax = new Vector2(0.96f, 0.38f); wbRt.offsetMin = Vector2.zero; wbRt.offsetMax = Vector2.zero; }
+    }
+
+    // Click to navigate to property detail (apartments tab)
+    var btn = card.AddComponent<Button>();
+    var colors = btn.colors;
+    colors.normalColor = Color.white;
+    colors.highlightedColor = new Color(1.1f, 1.1f, 1.1f, 1f);
+    colors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+    colors.selectedColor = Color.white;
+    colors.fadeDuration = 0.1f;
+    btn.colors = colors;
+
+    var targetProp = prop;
+    ((UnityEvent)btn.onClick).AddListener((UnityAction)(() =>
+    {
+        Sound.Click();
+        _propertyDetailTab = 1;
+        ShowPropertyDetail(targetProp);
+    }));
+}
+
+private void BuildByBuildingTab(Transform parent, InvestmentManager mgr)
+{
+    Melon<RealEstateModMain>.Logger.Msg("[TRM-UI] BuildByBuildingTab");
+
+    var scroll = MakeScroll(parent, 0f, 0f, 1f, 1f, 6f);
+
+    var ownedProps = mgr.OwnedProperties;
+    bool anyBuildings = false;
+
+    foreach (var prop in ownedProps)
+    {
+        if (!prop.HasApartments) continue;
+        anyBuildings = true;
+
+        List<ApartmentData> apts = null;
+        try { apts = TenantMgr?.GetApartments(prop.Id); } catch { }
+        if (apts == null || apts.Count == 0) continue;
+
+        int occupiedCount = apts.Count(a => a.IsOccupied);
+
+        // Building section header
+        var buildingHeader = MkSized(scroll, Theme.Bg3, 40f, $"Bldg_{prop.Name}");
+        Effects.ApplyRounded(buildingHeader, Theme.Bg3, Theme.RadiusSM);
+
+        var bAccent = MkPanel("BAccent", buildingHeader.transform, RegionColor(prop.Region));
+        AnchorTo(bAccent, 0f, 0f, 0.02f, 1f);
+
+        MakeText("BldgName", TruncateName(prop.Name, 20), buildingHeader, 15, FontStyle.Bold,
+            TextAnchor.MiddleLeft, 0.06f, 0.1f, 0.65f, 0.9f, 4f);
+
+        var unitBadge = UI.Badge(buildingHeader.transform, $"{occupiedCount}/{apts.Count}", Theme.Alpha(Theme.Info, 0.4f), fontSize: 10);
+        var ubRt = unitBadge.GetComponent<RectTransform>();
+        if (ubRt != null) { ubRt.anchorMin = new Vector2(0.72f, 0.15f); ubRt.anchorMax = new Vector2(0.96f, 0.85f); ubRt.offsetMin = Vector2.zero; ubRt.offsetMax = Vector2.zero; }
+
+        // Click to go to property
+        var propBtn = buildingHeader.AddComponent<Button>();
+        var bColors = propBtn.colors;
+        bColors.normalColor = Color.white;
+        bColors.highlightedColor = new Color(1.1f, 1.1f, 1.1f, 1f);
+        bColors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+        bColors.fadeDuration = 0.1f;
+        propBtn.colors = bColors;
+
+        var capturedProp = prop;
+        ((UnityEvent)propBtn.onClick).AddListener((UnityAction)(() =>
+        {
+            Sound.Click();
+            _propertyDetailTab = 1;
+            ShowPropertyDetail(capturedProp);
+        }));
+
+        // Apartment cards under this building
+        foreach (var apt in apts.OrderBy(a => a.UnitNumber))
+        {
+            BuildBuildingApartmentCard(scroll, mgr, prop, apt);
+        }
+
+        MkSized(scroll, Color.clear, 4f, "BldgSpacer");
+    }
+
+    if (!anyBuildings)
+    {
+        var noBldg = MkSized(scroll, Theme.Bg2, 40f, "NoBldg");
+        MakeText("NoBldgLbl", "No apartment buildings owned.", noBldg, 12, FontStyle.Italic,
+            TextAnchor.MiddleCenter, 0f, 0f, 1f, 1f);
+    }
+
+    MkSized(scroll, Color.clear, 12f, "BottomPad");
+    PageTransition.FadeInChildren(scroll);
+}
+
+private void BuildBuildingApartmentCard(Transform scroll, InvestmentManager mgr, PropertyData prop, ApartmentData apt)
+{
+    var card = MkSized(scroll, Theme.Bg2, 48f, $"BApt_{apt.UnitNumber}");
+    Effects.ApplyRounded(card, Theme.Bg2, Theme.RadiusSM);
+
+    // Unit number
+    MakeText("Unit", $"  #{apt.UnitNumber}", card, 12, FontStyle.Bold,
+        TextAnchor.MiddleLeft, 0.02f, 0.4f, 0.18f, 0.95f, 2f);
+
+    // Condition mini-bar
+    var condBar = MakeProgressBar(card.transform, apt.Condition / 100f, ConditionColor(apt.Condition), 4f);
+    var cbRt = condBar.GetComponent<RectTransform>();
+    if (cbRt != null) { cbRt.anchorMin = new Vector2(0.02f, 0.10f); cbRt.anchorMax = new Vector2(0.18f, 0.30f); cbRt.offsetMin = Vector2.zero; cbRt.offsetMax = Vector2.zero; }
+
+    if (apt.IsOccupied && apt.Tenant != null)
+    {
+        // Tenant name
+        MakeText("TName", TruncateName(apt.Tenant.NpcFullName, 14), card, 12, FontStyle.Normal,
+            TextAnchor.MiddleLeft, 0.20f, 0.1f, 0.65f, 0.9f, 2f);
+
+        // Happiness indicator
+        float happiness = apt.HappinessComputed;
+        var happyBar = MakeProgressBar(card.transform, happiness / 100f, HappinessColor(happiness), 4f);
+        var hbRt = happyBar.GetComponent<RectTransform>();
+        if (hbRt != null) { hbRt.anchorMin = new Vector2(0.65f, 0.65f); hbRt.anchorMax = new Vector2(0.82f, 0.80f); hbRt.offsetMin = Vector2.zero; hbRt.offsetMax = Vector2.zero; }
+
+        // Rent
+        var rText = MakeText("Rent", $"{FormatMoney(apt.EffectiveRent)}/d", card, 10, FontStyle.Bold,
+            TextAnchor.MiddleRight, 0.82f, 0.1f, 0.98f, 0.9f, 0f, 2f);
+        ((Component)rText).GetComponent<Text>().color = Theme.Success;
+
+        // Warning indicator
+        if (apt.Tenant.WarningDaysRemaining > 0)
+        {
+            var warnText = MakeText("Warn", "!", card, 12, FontStyle.Bold,
+                TextAnchor.MiddleCenter, 0.65f, 0.20f, 0.72f, 0.55f);
+            ((Component)warnText).GetComponent<Text>().color = Theme.Danger;
+        }
+    }
+    else
+    {
+        // Vacant
+        MakeText("VacantLbl", "VACANT", card, 12, FontStyle.Italic,
+            TextAnchor.MiddleLeft, 0.20f, 0.1f, 0.65f, 0.9f, 2f);
+
+        // Check for active campaign
+        AdCampaignData campaign = null;
+        try
+        {
+            var campaigns = TenantMgr?.ActiveCampaigns;
+            campaign = campaigns?.FirstOrDefault(c => c.ApartmentId == apt.Id);
+        }
+        catch { }
+
+        if (campaign != null)
+        {
+            if (campaign.IsComplete)
+            {
+                var appText = MakeText("Apps", $"{campaign.ApplicantNpcNames.Count} applicant(s)", card,
+                    10, FontStyle.Bold, TextAnchor.MiddleRight, 0.60f, 0.1f, 0.98f, 0.9f, 0f, 2f);
+                ((Component)appText).GetComponent<Text>().color = Theme.Success;
+            }
+            else
+            {
+                var srcText = MakeText("Search", $"Searching ({campaign.DaysRemaining}d)", card,
+                    10, FontStyle.Italic, TextAnchor.MiddleRight, 0.60f, 0.1f, 0.98f, 0.9f, 0f, 2f);
+                ((Component)srcText).GetComponent<Text>().color = Theme.Info;
+            }
+        }
+        else
+        {
+            // Advertise mini-button
+            MakeButton(card.transform, "Advertise", Theme.Alpha(Theme.Success, 0.5f), 22f, () =>
+            {
+                Sound.Click();
+                _selectedApartment = apt;
+                _propertyDetailTab = 1;
+                ShowPropertyDetail(prop);
+            });
+            var sbGo = card.transform.GetChild(card.transform.childCount - 1).gameObject;
+            var sbRt = sbGo.GetComponent<RectTransform>();
+            if (sbRt != null) { sbRt.anchorMin = new Vector2(0.68f, 0.20f); sbRt.anchorMax = new Vector2(0.98f, 0.80f); sbRt.offsetMin = Vector2.zero; sbRt.offsetMax = Vector2.zero; }
+        }
+    }
+
+    // Events indicator dot
+    if (apt.ActiveEvents.Count > 0)
+    {
+        var evtDot = MkPanel("EventDot", card.transform, Theme.Danger);
+        AnchorTo(evtDot, 0.16f, 0.70f, 0.19f, 0.85f);
+    }
+}
+
+
+// ═══════════════════════════════════════════════════════════════
+//  REQUIRED HELPER METHODS (add to RealEstateApp if not present)
+// ═══════════════════════════════════════════════════════════════
+
+/// <summary>Create a panel with Image background (shorthand for UI.Panel).</summary>
+private GameObject MkPanel(string name, Transform parent, Color color)
+{
+    var go = new GameObject(name);
+    go.transform.SetParent(parent, false);
+    go.AddComponent<RectTransform>();
+    var img = go.AddComponent<Image>();
+    img.color = color;
+    return go;
+}
+
+/// <summary>Create a sized panel for layout groups (shorthand for UI.SizedPanel).</summary>
+private GameObject MkSized(Transform parent, Color color, float height, string name = "Panel")
+{
+    var go = MkPanel(name, parent, color);
+    var le = go.AddComponent<LayoutElement>();
+    le.preferredHeight = height;
+    le.minHeight = height;
+    return go;
+}
+
+/// <summary>Anchor a GameObject to normalized coordinates in its parent.</summary>
+private void AnchorTo(GameObject go, float xMin, float yMin, float xMax, float yMax)
+{
+    var rt = go.GetComponent<RectTransform>();
+    if (rt == null) return;
+    rt.anchorMin = new Vector2(xMin, yMin);
+    rt.anchorMax = new Vector2(xMax, yMax);
+    rt.offsetMin = Vector2.zero;
+    rt.offsetMax = Vector2.zero;
+}
+
+/// <summary>Create a progress bar (0-1 value) as a child of parent.</summary>
+private GameObject MakeProgressBar(Transform parent, float value01, Color color, float height)
+{
+    Color bgColor = Theme.Bg0;
+    var container = MkSized(parent, bgColor, height, "Progress");
+    var fill = MkPanel("Fill", container.transform, color);
+    var fillRt = fill.GetComponent<RectTransform>();
+    fillRt.anchorMin = Vector2.zero;
+    fillRt.anchorMax = new Vector2(Mathf.Clamp01(value01), 1f);
+    fillRt.offsetMin = Vector2.zero;
+    fillRt.offsetMax = Vector2.zero;
+    return container;
+}
+
+/// <summary>
+/// Create a scroll view anchored to the given region of its parent.
+/// Returns the content Transform (add children to this).
+/// </summary>
+private Transform MakeScroll(Transform parent, float xMin, float yMin, float xMax, float yMax, float spacing)
+{
+    var area = MkPanel("Scroll", parent, Color.clear);
+    AnchorTo(area, xMin, yMin, xMax, yMax);
+
+    var scrollRect = area.AddComponent<ScrollRect>();
+    scrollRect.horizontal = false;
+    scrollRect.vertical = true;
+    scrollRect.movementType = ScrollRect.MovementType.Elastic;
+    scrollRect.scrollSensitivity = 40f;
+
+    var viewport = MkPanel("Viewport", area.transform, Color.clear);
+    var vpRt = viewport.GetComponent<RectTransform>();
+    vpRt.anchorMin = Vector2.zero;
+    vpRt.anchorMax = Vector2.one;
+    vpRt.offsetMin = Vector2.zero;
+    vpRt.offsetMax = Vector2.zero;
+    viewport.AddComponent<RectMask2D>();
+    scrollRect.viewport = vpRt;
+
+    var content = MkPanel("Content", viewport.transform, Color.clear);
+    var cRt = content.GetComponent<RectTransform>();
+    cRt.anchorMin = new Vector2(0, 1);
+    cRt.anchorMax = new Vector2(1, 1);
+    cRt.pivot = new Vector2(0.5f, 1f);
+    cRt.offsetMin = Vector2.zero;
+    cRt.offsetMax = Vector2.zero;
+    scrollRect.content = cRt;
+
+    var vlg = content.AddComponent<VerticalLayoutGroup>();
+    vlg.spacing = spacing;
+    vlg.padding = new RectOffset(8, 8, 6, 6);
+    vlg.childControlWidth = true;
+    vlg.childControlHeight = false;
+    vlg.childForceExpandWidth = true;
+    vlg.childForceExpandHeight = false;
+
+    content.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+    return content.transform;
+}
