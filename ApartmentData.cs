@@ -28,7 +28,6 @@ public class ApartmentEvent
     public float FixTimeHours { get; set; }
     public float FixTimeRemaining { get; set; }
     public bool IsBeingRepaired { get; set; }
-    public int AssignedJanitorIndex { get; set; } = -1;
 
     public static ApartmentEvent Create(ApartmentEventType type)
     {
@@ -243,6 +242,7 @@ public class TenantSaveEntry
     public int DaysLiving { get; set; }
     public float TotalRentPaid { get; set; }
     public int WarningDaysRemaining { get; set; }
+    public bool IsLeaving { get; set; }
 }
 
 public class ApartmentEventSaveEntry
@@ -250,7 +250,6 @@ public class ApartmentEventSaveEntry
     public ApartmentEventType Type { get; set; }
     public float FixTimeRemaining { get; set; }
     public bool IsBeingRepaired { get; set; }
-    public int AssignedJanitorIndex { get; set; } = -1;
 }
 
 public class AdCampaignSaveEntry

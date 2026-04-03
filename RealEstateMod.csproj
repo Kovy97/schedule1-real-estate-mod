@@ -78,11 +78,21 @@
       <Private>false</Private>
     </Reference>
 
+    <!-- FishNet (required for Il2Cpp NPC access) -->
+    <Reference Include="Il2CppFishNet.Runtime">
+      <HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Il2CppFishNet.Runtime.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
     <!-- Game Assembly -->
     <Reference Include="Assembly-CSharp">
       <HintPath>$(GameDir)\MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="assets\TRM_Icon.png" LogicalName="TRM_Icon.png" />
   </ItemGroup>
 
 </Project>

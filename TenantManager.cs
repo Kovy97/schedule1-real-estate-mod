@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using MelonLoader;
 using S1API.Entities;
+using Il2CppScheduleOne.NPCs;
 
 namespace RealEstateMod;
 
@@ -24,25 +25,14 @@ public class TenantManager
     /// <summary>Active ad campaigns searching for tenants.</summary>
     public List<AdCampaignData> ActiveCampaigns { get; private set; } = new();
 
-    /// <summary>The janitor employee data.</summary>
-    /// <summary>List of all janitors (hired or not). Max 5.</summary>
-    public List<JanitorData> Janitors { get; set; } = new();
-
-    /// <summary>Backward-compat: returns first janitor or a default empty one.</summary>
-    public JanitorData Janitor => Janitors.Count > 0 ? Janitors[0] : _defaultJanitor;
-    private readonly JanitorData _defaultJanitor = new();
-
-    /// <summary>Count of hired janitors.</summary>
-    public int HiredJanitorCount => Janitors.Count(j => j.IsHired);
-
-    /// <summary>Get janitor by index, or null.</summary>
-    public JanitorData? GetJanitor(int index) => index >= 0 && index < Janitors.Count ? Janitors[index] : null;
+    /// <summary>Hyland Property Services repair service data.</summary>
+    public RepairServiceData RepairService { get; set; } = new();
 
     // Timers (seconds)
     private float _eventTimer;
     private float _happinessTimer;
     private float _campaignTimer;
-    private const float EventInterval = 360f;
+    private const float EventInterval = 1800f;
     private const float HappinessInterval = 300f;
     private const float CampaignInterval = 60f;
 
@@ -294,23 +284,24 @@ public class TenantManager
                     existingTenantNames.Add(name);
             }
 
-            // Get all eligible NPCs
-            var allNpcs = NPC.All;
-            if (allNpcs == null || allNpcs.Count == 0)
+            // Get all eligible NPCs from the game's registry (includes vanilla + mod NPCs)
+            var registry = NPCManager.NPCRegistry;
+            if (registry == null || registry.Count == 0)
             {
-                Melon<RealEstateModMain>.Logger.Warning("[TRM:Tenants] NPC.All is null or empty — cannot generate applicants.");
+                Melon<RealEstateModMain>.Logger.Warning("[TRM:Tenants] NPCManager.NPCRegistry is null or empty — cannot generate applicants.");
                 return;
             }
 
-            var eligibleNpcs = new List<NPC>();
-            foreach (var npc in allNpcs)
+            var eligibleNames = new List<string>();
+            foreach (var gameNpc in registry)
             {
                 try
                 {
-                    if (npc == null) continue;
-                    if (npc.IsDead || npc.IsKnockedOut) continue;
-                    if (existingTenantNames.Contains(npc.FullName)) continue;
-                    eligibleNpcs.Add(npc);
+                    if (gameNpc == null) continue;
+                    string name = gameNpc.fullName;
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (existingTenantNames.Contains(name)) continue;
+                    eligibleNames.Add(name);
                 }
                 catch (Exception ex)
                 {
@@ -318,7 +309,9 @@ public class TenantManager
                 }
             }
 
-            if (eligibleNpcs.Count == 0)
+            Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Found {eligibleNames.Count} eligible NPCs from registry ({registry.Count} total).");
+
+            if (eligibleNames.Count == 0)
             {
                 Melon<RealEstateModMain>.Logger.Warning("[TRM:Tenants] No eligible NPCs found for campaign applicants.");
                 return;
@@ -338,21 +331,14 @@ public class TenantManager
             }
 
             int count = Rng.Next(minApplicants, maxApplicants + 1);
-            count = Math.Min(count, eligibleNpcs.Count);
+            count = Math.Min(count, eligibleNames.Count);
 
             // Shuffle and pick
-            var shuffled = eligibleNpcs.OrderBy(_ => Rng.Next()).Take(count).ToList();
+            var shuffled = eligibleNames.OrderBy(_ => Rng.Next()).Take(count).ToList();
 
-            foreach (var npc in shuffled)
+            foreach (var name in shuffled)
             {
-                try
-                {
-                    campaign.ApplicantNpcNames.Add(npc.FullName);
-                }
-                catch (Exception ex)
-                {
-                    Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Error adding applicant: {ex.Message}");
-                }
+                campaign.ApplicantNpcNames.Add(name);
             }
 
             int actualCount = campaign.ApplicantNpcNames.Count;
@@ -431,28 +417,17 @@ public class TenantManager
     }
 
     /// <summary>
-    /// Evict a tenant. Costs 30x current rent (one month's rent).
+    /// Evict a tenant. Free of charge — landlord's prerogative.
     /// </summary>
     public bool TryEvictTenant(ApartmentData apt)
     {
-        // Validate: must have a tenant
         if (apt.Tenant == null)
         {
             Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Cannot evict — Unit #{apt.UnitNumber} has no tenant.");
             return false;
         }
 
-        // Eviction cost = 30 days of rent (one month)
-        float cost = 30f * apt.CurrentRent;
-
-        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Attempting eviction from Unit #{apt.UnitNumber}. Cost: ${cost:N0}");
-
-        if (!_manager.PayOrDeposit("Eviction Cost", -cost, $"Eviction: Unit #{apt.UnitNumber}"))
-        {
-            Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Eviction payment failed for Unit #{apt.UnitNumber} (${cost:N0}).");
-            return false;
-        }
-
+        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Evicting tenant from Unit #{apt.UnitNumber} (free).");
         OnTenantLeaves(apt, "evicted");
         return true;
     }
@@ -556,40 +531,18 @@ public class TenantManager
     /// Dispatch the janitor to handle an event in an apartment.
     /// Janitor must be hired, not on cooldown, and have sufficient budget.
     /// </summary>
-    /// <summary>Dispatch a specific janitor to handle an event. Use janitorIndex=-1 to auto-select. Use targetEvent to target a specific event.</summary>
-    public bool TryDispatchJanitor(ApartmentData apt, int janitorIndex = -1, ApartmentEvent? targetEvent = null)
+    /// <summary>
+    /// Dispatch HPS to repair an apartment event.
+    /// Manual mode: pays from player bank. Automated: pays from HPS budget.
+    /// </summary>
+    public bool TryDispatchRepair(ApartmentData apt, ApartmentEvent? targetEvent = null, bool fromBudget = false)
     {
-        // Auto-select if no index specified
-        JanitorData? jan = null;
-        if (janitorIndex >= 0)
-        {
-            jan = GetJanitor(janitorIndex);
-        }
-        else
-        {
-            // Find best available janitor (not already repairing, has budget)
-            jan = Janitors.FirstOrDefault(j => j.IsHired && !j.IsActivelyRepairing && j.Budget > 0);
-        }
-
-        if (jan == null || !jan.IsHired)
-        {
-            Melon<RealEstateModMain>.Logger.Warning("[TRM:Tenants] Cannot dispatch janitor — none available.");
-            return false;
-        }
-
-        if (jan.IsActivelyRepairing)
-        {
-            Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] {jan.DisplayName} is already repairing something.");
-            return false;
-        }
-
         if (apt.ActiveEvents.Count == 0)
         {
             Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Unit #{apt.UnitNumber} has no active events.");
             return false;
         }
 
-        // Use targeted event if provided, otherwise pick first unrepaired
         var evt = targetEvent ?? apt.ActiveEvents.FirstOrDefault(e => !e.IsBeingRepaired);
         if (evt == null || evt.IsBeingRepaired)
         {
@@ -597,29 +550,72 @@ public class TenantManager
             return false;
         }
 
-        if (jan.Budget < evt.RepairCost)
+        float cost = evt.RepairCost;
+
+        if (fromBudget)
         {
-            Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] {jan.DisplayName} insufficient budget: ${jan.Budget:N0} < ${evt.RepairCost:N0}");
-            return false;
+            // Automated mode: pay from HPS budget
+            if (RepairService.Budget < cost)
+            {
+                Melon<RealEstateModMain>.Logger.Warning($"[TRM:HPS] Insufficient budget: ${RepairService.Budget:N0} < ${cost:N0}");
+                return false;
+            }
+            RepairService.Budget -= cost;
+        }
+        else
+        {
+            // Manual mode: pay from player bank
+            if (!_manager.PayOrDeposit("HPS Repair", -cost, $"Repair: Unit #{apt.UnitNumber} — {EventName(evt.Type)}"))
+            {
+                Melon<RealEstateModMain>.Logger.Warning($"[TRM:HPS] Payment failed for Unit #{apt.UnitNumber} (${cost:N0}).");
+                return false;
+            }
         }
 
-        // Deduct from this janitor's budget
-        jan.Budget -= evt.RepairCost;
-        jan.TotalRepairSpent += evt.RepairCost;
+        RepairService.TotalSpent += cost;
+        RepairService.TotalRepairsDone++;
 
-        // Mark event as being repaired by this janitor
         evt.IsBeingRepaired = true;
-        evt.AssignedJanitorIndex = Janitors.IndexOf(jan);
-        evt.FixTimeRemaining = evt.FixTimeHours * 3600f / jan.RepairSpeedMultiplier;
-        jan.IsActivelyRepairing = true;
+        evt.FixTimeRemaining = evt.FixTimeHours * 3600f;
 
-        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] {jan.DisplayName} dispatched to Unit #{apt.UnitNumber} — " +
-                                            $"Event: {EventName(evt.Type)}, Cost: ${evt.RepairCost:N0}, " +
-                                            $"ETA: {evt.FixTimeRemaining / 3600f:N1}h");
+        Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Repair dispatched to Unit #{apt.UnitNumber} — " +
+                                            $"Event: {EventName(evt.Type)}, Cost: ${cost:N0}, " +
+                                            $"ETA: {evt.FixTimeHours:N1}h, Source: {(fromBudget ? "Budget" : "Bank")}");
 
         OnStateChanged?.Invoke();
-        // Save deferred to game save events
         return true;
+    }
+
+    // ===================== AUTO-DISPATCH =====================
+
+    /// <summary>
+    /// Auto-dispatch HPS to unrepaired apartment events (automated mode only).
+    /// Called from OnNewDay AND after RollApartmentEvents.
+    /// </summary>
+    private void AutoDispatchRepairs()
+    {
+        if (!RepairService.IsAutomated || !RepairService.AutoRepairApartmentEvents) return;
+        if (RepairService.Budget <= 0) return;
+
+        foreach (var kvp in ApartmentsByProperty)
+        {
+            foreach (var apt in kvp.Value)
+            {
+                if (apt.ActiveEvents.Count == 0) continue;
+
+                foreach (var evt in apt.ActiveEvents)
+                {
+                    if (evt.IsBeingRepaired) continue;
+                    if (RepairService.Budget < evt.RepairCost) continue;
+
+                    bool dispatched = TryDispatchRepair(apt, targetEvent: evt, fromBudget: true);
+                    if (dispatched)
+                    {
+                        Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Auto-dispatched repair for '{evt.Type}' in Unit #{apt.UnitNumber}");
+                    }
+                }
+            }
+        }
     }
 
     // ===================== EVENTS =====================
@@ -643,8 +639,8 @@ public class TenantManager
                 // Max 2 concurrent events per apartment
                 if (apt.ActiveEvents.Count >= 2) continue;
 
-                // Base 15% chance, modified by tenant cleanliness
-                float chance = 0.15f;
+                // Base 5% chance, modified by tenant cleanliness
+                float chance = 0.05f;
                 chance *= (1.3f - apt.Tenant.Cleanliness / 100f);
 
                 if (Rng.NextDouble() >= chance) continue;
@@ -665,7 +661,7 @@ public class TenantManager
                 // Try to send SMS from the tenant NPC in-game
                 try
                 {
-                    var npc = NPC.All?.FirstOrDefault(n => n.FullName == apt.Tenant.NpcFullName);
+                    var npc = S1API.Entities.NPC.All?.FirstOrDefault(n => n.FullName == apt.Tenant.NpcFullName);
                     if (npc != null && !npc.IsDead && !npc.IsKnockedOut)
                     {
                         string[] msgs = {
@@ -765,21 +761,10 @@ public class TenantManager
     {
         apt.ActiveEvents.Remove(evt);
 
-        // Award XP to the assigned janitor
-        var jan = GetJanitor(evt.AssignedJanitorIndex) ?? (Janitors.Count > 0 ? Janitors[0] : null);
-        if (jan != null)
-        {
-            jan.IsActivelyRepairing = false;
-            jan.StartCooldown();
-            jan.AddExperience(1);
-            _manager.SendSMS($"Repair complete in Unit #{apt.UnitNumber}! ({jan.DisplayName})");
-            Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Event resolved — Unit #{apt.UnitNumber}: {EventName(evt.Type)}, " +
-                                                $"{jan.DisplayName} XP: {jan.Experience}, Level: {jan.Level}");
-        }
-        else
-        {
-            _manager.SendSMS($"Repair complete in Unit #{apt.UnitNumber}!");
-        }
+        if (RepairService.NotificationsEnabled)
+            _manager.SendSMS($"HPS repair complete in Unit #{apt.UnitNumber}! ({EventName(evt.Type)})");
+
+        Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Event resolved — Unit #{apt.UnitNumber}: {EventName(evt.Type)}");
     }
 
     /// <summary>
@@ -800,34 +785,6 @@ public class TenantManager
         return Math.Max(50f, (float)(Math.Round(dailyPerUnit / 10) * 10));
     }
 
-    /// <summary>Cancel all in-flight repairs assigned to a janitor being fired.</summary>
-    public void OnJanitorFired(int firedIndex)
-    {
-        foreach (var kvp in ApartmentsByProperty)
-            foreach (var apt in kvp.Value)
-                foreach (var evt in apt.ActiveEvents)
-                    if (evt.IsBeingRepaired && evt.AssignedJanitorIndex == firedIndex)
-                    {
-                        var firedJan = GetJanitor(firedIndex);
-                        if (firedJan != null) firedJan.IsActivelyRepairing = false;
-                        evt.IsBeingRepaired = false;
-                        evt.AssignedJanitorIndex = -1;
-                        evt.FixTimeRemaining = 0;
-                        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Cancelled repair on Unit #{apt.UnitNumber} ({EventName(evt.Type)}) — janitor fired.");
-                    }
-    }
-
-    /// <summary>After removing a janitor at firedIndex, shift down all AssignedJanitorIndex values above it.</summary>
-    public void ReindexJanitorAssignments(int removedIndex)
-    {
-        foreach (var kvp in ApartmentsByProperty)
-            foreach (var apt in kvp.Value)
-                foreach (var evt in apt.ActiveEvents)
-                {
-                    if (evt.AssignedJanitorIndex > removedIndex)
-                        evt.AssignedJanitorIndex--;
-                }
-    }
 
     public static string EventName(ApartmentEventType type)
     {
@@ -861,7 +818,6 @@ public class TenantManager
 
         float totalRent = 0f;
         int rentPaid = 0;
-        int rentMissed = 0;
 
         // ---- Step 1: Collect Rent ----
         foreach (var kvp in ApartmentsByProperty)
@@ -870,31 +826,25 @@ public class TenantManager
             {
                 if (!apt.IsOccupied || apt.Tenant == null) continue;
 
-                float rentChance = apt.Tenant.Reliability / 100f;
+                float rent = apt.EffectiveRent; // Uses condition + upgrade multipliers
 
-                if (Rng.NextDouble() < rentChance)
+                // Apply property-level upgrade multiplier (apartment complex upgrades)
+                var property = _manager.Properties.FirstOrDefault(p => p.Id == apt.PropertyId);
+                if (property != null)
+                    rent *= property.IncomeMultiplier;
+
+                if (_manager.PayOrDeposit("Tenant Rent", rent, $"Rent: Unit #{apt.UnitNumber}"))
                 {
-                    float rent = apt.EffectiveRent; // Uses condition + upgrade multipliers
-                    if (_manager.PayOrDeposit("Tenant Rent", rent, $"Rent: Unit #{apt.UnitNumber}"))
-                    {
-                        apt.Tenant.TotalRentPaid += rent;
-                        totalRent += rent;
-                        rentPaid++;
+                    apt.Tenant.TotalRentPaid += rent;
+                    totalRent += rent;
+                    rentPaid++;
 
-                        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Rent collected: ${rent:N0} from " +
-                                                            $"{apt.Tenant.NpcFullName} (Unit #{apt.UnitNumber})");
-                    }
-                    else
-                    {
-                        Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Rent deposit failed for Unit #{apt.UnitNumber}!");
-                    }
+                    Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Rent collected: ${rent:N0} from " +
+                                                        $"{apt.Tenant.NpcFullName} (Unit #{apt.UnitNumber})");
                 }
                 else
                 {
-                    _manager.SendSMS($"{apt.Tenant.NpcFullName} missed rent payment for Unit #{apt.UnitNumber}!");
-                    rentMissed++;
-                    Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Missed rent: {apt.Tenant.NpcFullName} (Unit #{apt.UnitNumber}), " +
-                                                        $"Reliability: {apt.Tenant.Reliability:N0}%");
+                    Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] Rent deposit failed for Unit #{apt.UnitNumber}!");
                 }
 
                 // DaysLiving incremented ONLY here (not in happiness step)
@@ -902,22 +852,9 @@ public class TenantManager
             }
         }
 
-        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Rent summary — Paid: {rentPaid}, Missed: {rentMissed}, Total: ${totalRent:N0}");
+        Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Rent summary — Paid: {rentPaid}, Total: ${totalRent:N0}");
 
-        // ---- Step 2: Pay ALL Janitor Salaries ----
-        foreach (var jan in Janitors)
-        {
-            if (!jan.IsHired) continue;
-            if (_manager.PayOrDeposit("Janitor Salary", -jan.DailySalary, $"{jan.DisplayName} wage"))
-            {
-                jan.TotalSalaryPaid += jan.DailySalary;
-                Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] {jan.DisplayName} salary: ${jan.DailySalary:N0} (Total: ${jan.TotalSalaryPaid:N0})");
-            }
-            else
-            {
-                Melon<RealEstateModMain>.Logger.Warning($"[TRM:Tenants] {jan.DisplayName} salary payment failed!");
-            }
-        }
+        // ---- Step 2: (HPS has no salary — costs are per-repair) ----
 
         // ---- Step 3: Process Ad Campaigns ----
         ProcessCampaigns();
@@ -951,40 +888,8 @@ public class TenantManager
             }
         }
 
-        // ---- Step 4b: Auto-Dispatch Janitors to Apartment Events ----
-        foreach (var kvp in ApartmentsByProperty)
-        {
-            foreach (var apt in kvp.Value)
-            {
-                if (apt.ActiveEvents.Count == 0) continue;
-
-                foreach (var evt in apt.ActiveEvents)
-                {
-                    if (evt.IsBeingRepaired) continue; // Already assigned
-
-                    // Check if any janitor has auto-repair threshold that applies
-                    bool shouldAutoRepair = false;
-                    foreach (var jan in Janitors)
-                    {
-                        if (!jan.IsHired || jan.Budget <= 0) continue;
-                        if (apt.Condition < jan.RepairThreshold)
-                        {
-                            shouldAutoRepair = true;
-                            break;
-                        }
-                    }
-
-                    if (shouldAutoRepair)
-                    {
-                        bool dispatched = TryDispatchJanitor(apt, janitorIndex: -1, targetEvent: evt);
-                        if (dispatched)
-                        {
-                            Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Auto-dispatched janitor for event '{evt.Type}' in Unit #{apt.UnitNumber}");
-                        }
-                    }
-                }
-            }
-        }
+        // ---- Step 4b: Auto-Dispatch HPS to Apartment Events ----
+        AutoDispatchRepairs();
 
         // ---- Step 5: Check Warnings & Departures ----
         // Use a separate list to avoid modifying collection during iteration
@@ -1039,8 +944,7 @@ public class TenantManager
             OnTenantLeaves(apt, "unhappy");
         }
 
-        // ---- Step 6: Janitor Level-ups ----
-        foreach (var jan in Janitors) jan.CheckLevelUp();
+        // ---- Step 6: (reserved) ----
 
         // ---- Step 7: Notify total rent ----
         _manager.Notify($"Rent collected: ${totalRent:N0}");
@@ -1065,14 +969,13 @@ public class TenantManager
         {
             _eventTimer = 0f;
             RollApartmentEvents();
+            AutoDispatchRepairs();
         }
 
         // Process active events (persistent drain + repair countdown)
         ProcessActiveEvents(deltaTime);
 
-        // Janitor cooldown tick (game time) — all janitors
-        foreach (var jan in Janitors)
-            if (jan.IsHired) jan.UpdateCooldown(deltaTime * GameTimeScale);
+        // HPS has no cooldowns — repairs tick via ProcessActiveEvents
     }
 
     // ===================== HELPER METHODS =====================
@@ -1202,9 +1105,9 @@ public class TenantManager
     // ===================== SAVE / LOAD =====================
 
     /// <summary>
-    /// Serialize all tenant state for saving. Returns apartments, campaigns, and janitor data.
+    /// Serialize all tenant state for saving.
     /// </summary>
-    public (List<ApartmentSaveEntry> apartments, List<AdCampaignSaveEntry> campaigns, JanitorSaveData janitor, List<JanitorSaveData> janitors) GetSaveData()
+    public (List<ApartmentSaveEntry> apartments, List<AdCampaignSaveEntry> campaigns, RepairServiceSaveData repairService) GetSaveData()
     {
         var apartments = new List<ApartmentSaveEntry>();
         var campaigns = new List<AdCampaignSaveEntry>();
@@ -1237,7 +1140,8 @@ public class TenantManager
                         Happiness = apt.Tenant.Happiness,
                         DaysLiving = apt.Tenant.DaysLiving,
                         TotalRentPaid = apt.Tenant.TotalRentPaid,
-                        WarningDaysRemaining = apt.Tenant.WarningDaysRemaining
+                        WarningDaysRemaining = apt.Tenant.WarningDaysRemaining,
+                        IsLeaving = apt.Tenant.IsLeaving
                     };
                 }
 
@@ -1248,8 +1152,7 @@ public class TenantManager
                     {
                         Type = evt.Type,
                         FixTimeRemaining = evt.FixTimeRemaining,
-                        IsBeingRepaired = evt.IsBeingRepaired,
-                        AssignedJanitorIndex = evt.AssignedJanitorIndex
+                        IsBeingRepaired = evt.IsBeingRepaired
                     });
                 }
 
@@ -1269,16 +1172,14 @@ public class TenantManager
             });
         }
 
-        // Serialize janitor (backward compat: save first janitor as single too)
-        var janitorSave = Janitors.Count > 0 ? JanitorSaveData.FromRuntime(Janitors[0]) : new JanitorSaveData();
-        var janitorsSave = Janitors.Select(JanitorSaveData.FromRuntime).ToList();
+        var repairServiceSave = RepairServiceSaveData.FromRuntime(RepairService);
 
         Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Save data prepared — " +
                                             $"Apartments: {apartments.Count}, " +
                                             $"Campaigns: {campaigns.Count}, " +
-                                            $"Janitors: {HiredJanitorCount}");
+                                            $"HPS: Auto={RepairService.IsAutomated}, Budget=${RepairService.Budget:N0}");
 
-        return (apartments, campaigns, janitorSave, janitorsSave);
+        return (apartments, campaigns, repairServiceSave);
     }
 
     /// <summary>
@@ -1287,9 +1188,10 @@ public class TenantManager
     public void LoadSaveData(
         List<ApartmentSaveEntry>? apartments,
         List<AdCampaignSaveEntry>? campaigns,
-        JanitorSaveData? janitor,
         List<PropertyData> properties,
-        List<JanitorSaveData>? janitors = null)
+        RepairServiceSaveData? repairService = null,
+        JanitorSaveData? legacyJanitor = null,
+        List<JanitorSaveData>? legacyJanitors = null)
     {
         Melon<RealEstateModMain>.Logger.Msg("[TRM:Tenants] Loading save data...");
 
@@ -1341,7 +1243,8 @@ public class TenantManager
                         Happiness = entry.Tenant.Happiness,
                         DaysLiving = entry.Tenant.DaysLiving,
                         TotalRentPaid = entry.Tenant.TotalRentPaid,
-                        WarningDaysRemaining = entry.Tenant.WarningDaysRemaining
+                        WarningDaysRemaining = entry.Tenant.WarningDaysRemaining,
+                        IsLeaving = entry.Tenant.IsLeaving
                     };
                 }
 
@@ -1353,7 +1256,6 @@ public class TenantManager
                         var evt = ApartmentEvent.Create(evtEntry.Type);
                         evt.FixTimeRemaining = evtEntry.FixTimeRemaining;
                         evt.IsBeingRepaired = evtEntry.IsBeingRepaired;
-                        evt.AssignedJanitorIndex = evtEntry.AssignedJanitorIndex;
                         apt.ActiveEvents.Add(evt);
                     }
                 }
@@ -1388,38 +1290,52 @@ public class TenantManager
             Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Restored {ActiveCampaigns.Count} active campaign(s).");
         }
 
-        // ---- Restore Janitors (v4: multi-janitor) ----
-        Janitors.Clear();
-        if (janitors != null && janitors.Count > 0)
+        // ---- Restore HPS Repair Service ----
+        if (repairService != null)
         {
-            foreach (var js in janitors)
-                Janitors.Add(js.ToRuntime());
-            Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Restored {Janitors.Count} janitor(s).");
+            RepairService = repairService.ToRuntime();
+            Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Restored — Auto={RepairService.IsAutomated}, Budget=${RepairService.Budget:N0}");
         }
-        else if (janitor != null && janitor.IsHired)
+        else if (legacyJanitors != null && legacyJanitors.Count > 0)
         {
-            // v3 migration: single janitor → list
-            var migrated = janitor.ToRuntime();
-            if (string.IsNullOrEmpty(migrated.Name))
-                migrated.Name = JanitorData.PickRandomName(Janitors);
-            Janitors.Add(migrated);
-            Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Migrated v3 janitor → {migrated.DisplayName}.");
+            // Migration: convert old janitor data → HPS
+            float totalBudget = 0f;
+            float totalSpent = 0f;
+            int totalRepairs = 0;
+            float threshold = 60f;
+            foreach (var js in legacyJanitors)
+            {
+                totalBudget += js.Budget;
+                totalSpent += js.TotalRepairSpent;
+                totalRepairs += js.TotalRepairsDone;
+                threshold = js.RepairThreshold;
+            }
+            RepairService = new RepairServiceData
+            {
+                IsAutomated = true,
+                Budget = totalBudget,
+                RepairThreshold = threshold,
+                AutoRepairApartmentEvents = true,
+                TotalSpent = totalSpent,
+                TotalRepairsDone = totalRepairs,
+                NotificationsEnabled = legacyJanitors[0].NotificationsEnabled
+            };
+            Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Migrated from {legacyJanitors.Count} janitor(s) → HPS Budget=${totalBudget:N0}");
         }
-        else
+        else if (legacyJanitor != null && legacyJanitor.IsHired)
         {
-            Melon<RealEstateModMain>.Logger.Msg("[TRM:Tenants] No janitor save data.");
+            RepairService = new RepairServiceData
+            {
+                IsAutomated = true,
+                Budget = legacyJanitor.Budget,
+                RepairThreshold = legacyJanitor.RepairThreshold,
+                AutoRepairApartmentEvents = true,
+                TotalSpent = legacyJanitor.TotalRepairSpent,
+                TotalRepairsDone = legacyJanitor.TotalRepairsDone,
+                NotificationsEnabled = legacyJanitor.NotificationsEnabled
+            };
+            Melon<RealEstateModMain>.Logger.Msg($"[TRM:HPS] Migrated from legacy janitor → HPS Budget=${legacyJanitor.Budget:N0}");
         }
-
-        // Reconstruct IsActivelyRepairing from active events
-        foreach (var kvp in ApartmentsByProperty)
-            foreach (var apt in kvp.Value)
-                foreach (var evt in apt.ActiveEvents)
-                    if (evt.IsBeingRepaired)
-                    {
-                        var jan = GetJanitor(evt.AssignedJanitorIndex);
-                        if (jan != null)
-                            jan.IsActivelyRepairing = true;
-                    }
 
         Melon<RealEstateModMain>.Logger.Msg($"[TRM:Tenants] Load complete — Tenants: {GetTotalTenantCount()}, " +
                                             $"Avg happiness: {GetAverageHappiness():N0}%, " +

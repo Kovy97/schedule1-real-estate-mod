@@ -77,12 +77,14 @@ public class InvestmentManager
     private float _eventTimer;
     private float _conditionTimer;
     private float _valueTimer;
-    private bool _engineerPaidToday;
     private const float EventInterval = 480f;
     private const float ConditionDecay = 600f;
     private const float ValueUpdateInterval = 720f;
 
     public event Action? OnStateChanged;
+
+    /// <summary>Global SMS toggle — when false, all SendSMS calls are silenced.</summary>
+    public bool SmsEnabled { get; set; } = true;
 
     // Online transaction availability
     private bool _onlineTransactionsAvailable = true;
@@ -136,7 +138,7 @@ public class InvestmentManager
         _eventTimer = 0f;
         _conditionTimer = 0f;
         _valueTimer = 0f;
-        _engineerPaidToday = false;
+
         _onlineTransactionsAvailable = true;
         _onlineRetryTimer = 0f;
         _tobias = null;
@@ -211,9 +213,8 @@ public class InvestmentManager
         // v3.0: Tenant daily processing
         TenantManager.OnNewDay();
 
-        _engineerPaidToday = false;
-        if (Engineer.IsHired)
-            ProcessEngineer();
+
+        ProcessAutoRepairs();
     }
 
     // ===================== KAUFEN / VERKAUFEN =====================
@@ -294,10 +295,13 @@ public class InvestmentManager
         property.UpgradeLevel++;
 
         string[] upgradeNames = { "Basic Renovation", "Modern Remodel", "Premium Overhaul" };
+        string incomeInfo = property.HasApartments
+            ? $"Rent bonus: <b>+{property.UpgradeLevel * 15}%</b>"
+            : $"Daily income now: <b>${property.EffectiveDailyIncome:N0}</b> (+{property.UpgradeLevel * 15}%)";
         SendSMS(
             $"<b>{property.Name}</b> upgraded!\n" +
             $"<b>{upgradeNames[property.UpgradeLevel - 1]}</b> complete.\n" +
-            $"Daily income now: <b>${property.EffectiveDailyIncome:N0}</b> (+{property.UpgradeLevel * 15}%)");
+            incomeInfo);
 
         Melon<RealEstateModMain>.Logger.Msg($"Upgraded: {property.Name} to level {property.UpgradeLevel}");
         OnStateChanged?.Invoke();
@@ -463,179 +467,67 @@ public class InvestmentManager
         OnStateChanged?.Invoke();
     }
 
-    // ===================== ENGINEER =====================
+    // ===================== HPS AUTO-REPAIR (Properties) =====================
 
-    private void ProcessEngineer()
+    private void ProcessAutoRepairs()
     {
-        var eng = Engineer;
-        if (_engineerPaidToday) return;
+        var hps = TenantManager.RepairService;
+        if (!hps.IsAutomated || hps.Budget <= 0) return;
 
-        // v3.0: Use Janitor data if available (backward compat)
-        var janitor = TenantManager.Janitor;
-        if (janitor.IsHired)
-        {
-            // Janitor handles both old-style and apartment repairs
-            // Salary is paid by TenantManager.OnNewDay, not here
-            // But still do auto-repairs for non-apartment properties
-            _engineerPaidToday = true;
-            int jRepaired = 0;
-            float jTotalCost = 0f;
-            foreach (var prop in OwnedProperties)
-            {
-                if (prop.HasApartments) continue;
-                if (prop.Condition >= janitor.RepairThreshold) continue;
-                float pointsToRepair = 100f - prop.Condition;
-                float cost = pointsToRepair * prop.RepairCostPerPoint;
-                cost = (float)(Math.Round(cost / 50) * 50);
-                if (cost < 50) cost = 50;
-                if (janitor.Budget >= cost)
-                {
-                    janitor.Budget -= cost;
-                    janitor.TotalRepairSpent += cost;
-                    janitor.AddExperience(1);
-                    prop.Condition = 100f;
-                    jTotalCost += cost;
-                    jRepaired++;
-                }
-            }
-            if (jRepaired > 0 && janitor.NotificationsEnabled)
-                SendSMS(jRepaired == 1
-                    ? $"Janitor repaired <b>1 property</b> for <b>${jTotalCost:N0}</b>. Budget: <b>${janitor.Budget:N0}</b>"
-                    : $"Janitor repaired <b>{jRepaired} properties</b> for <b>${jTotalCost:N0}</b>. Budget: <b>${janitor.Budget:N0}</b>");
-            OnStateChanged?.Invoke();
-            return;
-        }
-
-        float bankBalance = Money.GetOnlineBalance();
-        if (bankBalance < eng.DailySalary)
-        {
-            if (eng.NotificationsEnabled)
-                SendSMS($"Engineer can't be paid! Need <b>${eng.DailySalary:N0}</b>, bank balance: <b>${bankBalance:N0}</b>.");
-            OnStateChanged?.Invoke();
-            return;
-        }
-
-        if (!PayOrDeposit("Engineer Salary", -eng.DailySalary, "Daily wage: Property Engineer"))
-        {
-            if (eng.NotificationsEnabled)
-                SendSMS("Engineer salary payment failed!");
-            OnStateChanged?.Invoke();
-            return;
-        }
-
-        eng.TotalSalaryPaid += eng.DailySalary;
-        _engineerPaidToday = true;
 
         int repaired = 0;
         float totalCost = 0f;
 
         foreach (var prop in OwnedProperties)
         {
-            if (prop.Condition >= eng.RepairThreshold) continue;
+            if (prop.Condition >= hps.RepairThreshold) continue;
 
             float pointsToRepair = 100f - prop.Condition;
             float cost = pointsToRepair * prop.RepairCostPerPoint;
             cost = (float)(Math.Round(cost / 50) * 50);
             if (cost < 50) cost = 50;
 
-            if (eng.Budget >= cost)
+            if (hps.Budget >= cost)
             {
-                eng.Budget -= cost;
-                eng.TotalRepairSpent += cost;
-                eng.TotalRepairsDone++;
+                hps.Budget -= cost;
+                hps.TotalSpent += cost;
+                hps.TotalRepairsDone++;
                 prop.Condition = 100f;
                 totalCost += cost;
                 repaired++;
             }
-            else
-            {
-                if (eng.NotificationsEnabled)
-                    SendSMS($"Couldn't repair <b>{prop.Name}</b> — maintenance budget too low (need ${cost:N0}, have ${eng.Budget:N0}).");
-                break;
-            }
         }
 
-        if (repaired > 0 && eng.NotificationsEnabled)
-        {
+        if (repaired > 0 && hps.NotificationsEnabled)
             SendSMS(repaired == 1
-                ? $"Repaired <b>1 property</b> for <b>${totalCost:N0}</b>.\nMaintenance budget: <b>${eng.Budget:N0}</b>"
-                : $"Repaired <b>{repaired} properties</b> for <b>${totalCost:N0}</b> total.\nMaintenance budget: <b>${eng.Budget:N0}</b>");
-        }
+                ? $"HPS repaired <b>1 property</b> for <b>${totalCost:N0}</b>. Budget: <b>${hps.Budget:N0}</b>"
+                : $"HPS repaired <b>{repaired} properties</b> for <b>${totalCost:N0}</b>. Budget: <b>${hps.Budget:N0}</b>");
 
-        if (eng.Budget <= eng.LowBudgetThreshold && eng.Budget > 0 && eng.NotificationsEnabled)
-            SendSMS($"Maintenance budget running low: <b>${eng.Budget:N0}</b> remaining.\nTop up via the Real Estate app.");
+        if (hps.Budget <= hps.LowBudgetThreshold && hps.Budget > 0 && hps.NotificationsEnabled)
+            SendSMS($"HPS budget running low: <b>${hps.Budget:N0}</b> remaining.\nTop up via the Real Estate app.");
 
         OnStateChanged?.Invoke();
-        // Save deferred — only when game saves (SaveManager.onSaveStart)
     }
 
-    public bool TryHireEngineer()
+    public bool TryTopUpHPSBudget(float amount)
     {
-        if (TenantManager.HiredJanitorCount >= JanitorData.MaxJanitors) return false;
-
-        var jan = new JanitorData
-        {
-            Name = JanitorData.PickRandomName(TenantManager.Janitors),
-            IsHired = true
-        };
-        TenantManager.Janitors.Add(jan);
-        SendSMS($"<b>{jan.DisplayName}</b> hired as janitor! Set a maintenance budget to enable repairs.");
-        OnStateChanged?.Invoke();
-        return true;
-    }
-
-    public bool TryFireJanitor(int index)
-    {
-        if (index < 0 || index >= TenantManager.Janitors.Count) return false;
-        var jan = TenantManager.Janitors[index];
-        if (!jan.IsHired) return false;
-
-        if (jan.Budget > 0)
-        {
-            float refund = jan.Budget;
-            if (PayOrDeposit("Janitor Budget Refund", refund, $"{jan.DisplayName} budget returned"))
-            {
-                SendSMS($"<b>{jan.DisplayName}</b> dismissed. <b>${refund:N0}</b> budget refunded.");
-            }
-        }
-        else
-        {
-            SendSMS($"<b>{jan.DisplayName}</b> dismissed.");
-        }
-
-        // Cancel/reassign in-flight events before removing
-        TenantManager.OnJanitorFired(index);
-        TenantManager.Janitors.RemoveAt(index);
-        // Fix indices on remaining in-flight events
-        TenantManager.ReindexJanitorAssignments(index);
-        OnStateChanged?.Invoke();
-        return true;
-    }
-
-    public bool TryTopUpBudget(float amount, int janitorIndex = 0)
-    {
-        var jan = TenantManager.GetJanitor(janitorIndex);
-        if (jan == null || !jan.IsHired || amount <= 0) return false;
+        if (amount <= 0) return false;
         if (Money.GetOnlineBalance() < amount) return false;
-        if (!PayOrDeposit("Janitor Budget", -amount, $"{jan.DisplayName} budget")) return false;
-        jan.Budget += amount;
+        if (!PayOrDeposit("HPS Budget", -amount, "Hyland Property Services budget")) return false;
+        TenantManager.RepairService.Budget += amount;
         OnStateChanged?.Invoke();
         return true;
     }
 
-    public bool TryWithdrawBudget(float amount, int janitorIndex = 0)
+    public bool TryWithdrawHPSBudget(float amount)
     {
-        var jan = TenantManager.GetJanitor(janitorIndex);
-        if (jan == null || !jan.IsHired || amount <= 0) return false;
-        if (jan.Budget < amount) return false;
-        if (!PayOrDeposit("Janitor Budget Withdrawal", amount, $"{jan.DisplayName} withdrawal")) return false;
-        jan.Budget -= amount;
+        var hps = TenantManager.RepairService;
+        if (amount <= 0 || hps.Budget < amount) return false;
+        if (!PayOrDeposit("HPS Budget Withdrawal", amount, "HPS budget withdrawal")) return false;
+        hps.Budget -= amount;
         OnStateChanged?.Invoke();
         return true;
     }
-
-    // Keep old method name for backward compat
-    public bool TryFireEngineer() => TenantManager.Janitors.Count > 0 && TryFireJanitor(0);
 
     // ===================== HELPERS =====================
 
@@ -680,9 +572,10 @@ public class InvestmentManager
         }
     }
 
-    /// <summary>SMS von Tobias Wentworth (Realtor Assistant).</summary>
+    /// <summary>SMS von Tobias Wentworth (Realtor Assistant). Respects SmsEnabled toggle.</summary>
     public void SendSMS(string message)
     {
+        if (!SmsEnabled) return;
         try
         {
             if (_tobias == null && !_tobiasSearched)
@@ -781,6 +674,7 @@ public class InvestmentManager
             {
                 TotalInvested = TotalInvested,
                 TotalIncomeCollected = TotalIncomeCollected,
+                SmsEnabled = SmsEnabled,
                 Engineer = new EngineerSaveData
                 {
                     IsHired = Engineer.IsHired,
@@ -794,11 +688,10 @@ public class InvestmentManager
                 }
             };
 
-            // v4.0: Save tenant data with multi-janitor
-            data.SaveVersion = 4;
-            var (apartments, campaigns, janitor, janitors) = TenantManager.GetSaveData();
-            data.Janitor = janitor; // backward compat
-            data.Janitors = janitors;
+            // v5.0: Save tenant data with HPS repair service
+            data.SaveVersion = 5;
+            var (apartments, campaigns, repairService) = TenantManager.GetSaveData();
+            data.RepairService = repairService;
             data.Apartments = apartments;
             data.Campaigns = campaigns;
 
@@ -846,6 +739,7 @@ public class InvestmentManager
 
             TotalInvested = data.TotalInvested;
             TotalIncomeCollected = data.TotalIncomeCollected;
+            SmsEnabled = data.SmsEnabled;
 
             var propById = new Dictionary<string, PropertyData>(Properties.Count);
             foreach (var p in Properties)
@@ -883,39 +777,34 @@ public class InvestmentManager
                 Engineer.TotalRepairsDone = data.Engineer.TotalRepairsDone;
             }
 
-            // v3.0: Load tenant data (with migration)
-            if (data.SaveVersion >= 3)
+            // v5.0: Load tenant data with HPS (with migration from v3/v4)
+            if (data.SaveVersion >= 5)
             {
-                TenantManager.LoadSaveData(data.Apartments, data.Campaigns, data.Janitor, Properties, data.Janitors);
+                TenantManager.LoadSaveData(data.Apartments, data.Campaigns, Properties, repairService: data.RepairService);
+            }
+            else if (data.SaveVersion >= 3)
+            {
+                TenantManager.LoadSaveData(data.Apartments, data.Campaigns, Properties,
+                    legacyJanitor: data.Janitor, legacyJanitors: data.Janitors);
             }
             else
             {
-                // Migration: Convert Engineer → Janitor
-                var janitor = new JanitorData();
+                // Ancient migration (v1/v2): init apartments fresh, migrate engineer → HPS
                 if (data.Engineer != null && data.Engineer.IsHired)
                 {
-                    janitor.IsHired = true;
-                    janitor.Budget = data.Engineer.Budget;
-                    janitor.RepairThreshold = data.Engineer.RepairThreshold;
-                    janitor.LowBudgetThreshold = data.Engineer.LowBudgetThreshold;
-                    janitor.NotificationsEnabled = data.Engineer.NotificationsEnabled;
-                    janitor.TotalSalaryPaid = data.Engineer.TotalSalaryPaid;
-                    janitor.TotalRepairSpent = data.Engineer.TotalRepairSpent;
-                    janitor.TotalRepairsDone = data.Engineer.TotalRepairsDone;
-                    // Set experience from total repairs for auto-leveling
-                    janitor.Experience = data.Engineer.TotalRepairsDone;
-                    janitor.CheckLevelUp();
-                    Melon<RealEstateModMain>.Logger.Msg($"[TRM] Migrated Engineer → Janitor Level {janitor.Level}");
+                    TenantManager.RepairService = new RepairServiceData
+                    {
+                        IsAutomated = true,
+                        Budget = data.Engineer.Budget,
+                        RepairThreshold = data.Engineer.RepairThreshold,
+                        TotalSpent = data.Engineer.TotalRepairSpent,
+                        TotalRepairsDone = data.Engineer.TotalRepairsDone,
+                        NotificationsEnabled = data.Engineer.NotificationsEnabled
+                    };
+                    Melon<RealEstateModMain>.Logger.Msg("[TRM] Migrated Engineer → HPS");
                 }
-                if (janitor.IsHired)
-                {
-                    if (string.IsNullOrEmpty(janitor.Name))
-                        janitor.Name = JanitorData.PickRandomName(TenantManager.Janitors);
-                    TenantManager.Janitors.Add(janitor);
-                }
-                // Initialize empty apartments for owned residential properties
-                TenantManager.Initialize(this, Properties);
-                Melon<RealEstateModMain>.Logger.Msg("[TRM] Save migrated from v1/v2 → v3");
+                // TenantManager.Initialize is called after Load() returns — no need to call here
+                Melon<RealEstateModMain>.Logger.Msg("[TRM] Save migrated from v1/v2 → v5");
             }
 
             InvalidateOwnedCache();
@@ -934,10 +823,12 @@ public class RealEstateSaveData
     public List<PropertySaveEntry> Properties { get; set; } = new();
     public float TotalInvested { get; set; }
     public float TotalIncomeCollected { get; set; }
+    public bool SmsEnabled { get; set; } = true;
     public EngineerSaveData? Engineer { get; set; }
     // v3.0
-    public JanitorSaveData? Janitor { get; set; }
-    public List<JanitorSaveData>? Janitors { get; set; } // v4.0 multi-janitor
+    public JanitorSaveData? Janitor { get; set; } // Legacy
+    public List<JanitorSaveData>? Janitors { get; set; } // Legacy v4
+    public RepairServiceSaveData? RepairService { get; set; } // v5.0 HPS
     public List<ApartmentSaveEntry>? Apartments { get; set; }
     public List<AdCampaignSaveEntry>? Campaigns { get; set; }
     public Dictionary<string, List<float>>? ValueHistories { get; set; }
